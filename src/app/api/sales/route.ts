@@ -1,6 +1,13 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { createSale, getStorageMode, listSales } from "@/lib/repository";
+import {
+  createSale,
+  getStorageMode,
+  listSales,
+  logActivity,
+} from "@/lib/repository";
+import { requireApiAuth } from "@/lib/server-auth";
+import { formatLKR } from "@/lib/format";
 
 const saleSchema = z.object({
   customer_id: z.string().nullable().optional(),
@@ -27,6 +34,8 @@ const saleSchema = z.object({
 });
 
 export async function GET(req: Request) {
+  const { errorResponse } = await requireApiAuth(["admin"]);
+  if (errorResponse) return errorResponse;
   try {
     const { searchParams } = new URL(req.url);
     const from = searchParams.get("from") || undefined;
@@ -42,10 +51,32 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const { session, errorResponse } = await requireApiAuth(["admin", "cashier"]);
+  if (errorResponse) return errorResponse;
   try {
     const body = await req.json();
     const parsed = saleSchema.parse(body);
-    const sale = await createSale(parsed);
+    // Attribute sale strictly to the signed-in staff user
+    const cashierName =
+      session.role === "cashier"
+        ? session.fullName
+        : parsed.cashier_name?.trim() || session.fullName;
+
+    const sale = await createSale({ ...parsed, cashier_name: cashierName });
+    await logActivity({
+      session,
+      action: "SALE_CREATED",
+      entity_type: "sale",
+      entity_id: sale.invoice_number,
+      summary: `Invoice ${sale.invoice_number} — ${formatLKR(sale.total_amount)} (${sale.payment_method}) for ${sale.customer_name}${sale.vehicle_no ? ` [${sale.vehicle_no}]` : ""}`,
+      metadata: {
+        sale_id: sale.id,
+        invoice_number: sale.invoice_number,
+        total_amount: sale.total_amount,
+        payment_method: sale.payment_method,
+        items_count: sale.items?.length ?? 0,
+      },
+    });
     return NextResponse.json({ sale }, { status: 201 });
   } catch (err) {
     return NextResponse.json(

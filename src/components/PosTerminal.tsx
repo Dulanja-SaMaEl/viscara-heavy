@@ -61,6 +61,7 @@ export function PosTerminal() {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
   const [amountTendered, setAmountTendered] = useState<string>("");
   const [cashierName, setCashierName] = useState("Counter 1");
+  const [userRole, setUserRole] = useState<"admin" | "cashier">("cashier");
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -71,19 +72,25 @@ export function PosTerminal() {
 
   const loadData = useCallback(async () => {
     try {
-      const [pRes, cRes, sRes] = await Promise.all([
+      const [pRes, cRes, sRes, meRes] = await Promise.all([
         fetch("/api/products"),
         fetch("/api/customers"),
         fetch("/api/settings"),
+        fetch("/api/auth/me"),
       ]);
-      const [pData, cData, sData] = await Promise.all([
+      const [pData, cData, sData, meData] = await Promise.all([
         pRes.json(),
         cRes.json(),
         sRes.json(),
+        meRes.ok ? meRes.json() : Promise.resolve(null),
       ]);
       setProducts(pData.products || []);
       setCustomers(cData.customers || []);
       setSettings(sData.settings || null);
+      if (meData?.user) {
+        setCashierName(meData.user.full_name);
+        setUserRole(meData.user.role);
+      }
     } catch {
       toast.error("Failed to load POS catalog");
     } finally {
@@ -924,7 +931,7 @@ export function PosTerminal() {
                   </span>
                 </div>
               )}
-              {cart.length > 0 && (
+              {userRole === "admin" && cart.length > 0 && (
                 <div className="flex justify-between text-[11px] text-ink-muted">
                   <span>Est. Gross Profit</span>
                   <span className="font-mono font-semibold text-profit">

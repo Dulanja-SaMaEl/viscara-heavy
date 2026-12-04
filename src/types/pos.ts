@@ -172,13 +172,50 @@ export interface StockMovement {
   created_at: string;
 }
 
+export interface ExpenseCategory {
+  id: string;
+  name: string;
+  description: string | null;
+  is_default: boolean;
+  created_at: string;
+}
+
 export interface Expense {
   id: string;
   category: string;
   description: string;
   amount: number;
   payment_method: string;
+  paid_to: string | null;
+  reference_no: string | null;
+  notes: string | null;
+  recorded_by: string;
   expense_date: string;
+  created_at: string;
+}
+
+export interface AppUser {
+  id: string;
+  username: string;
+  full_name: string;
+  role: "admin" | "cashier";
+  is_active: boolean;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ActivityLog {
+  id: string;
+  user_id: string | null;
+  username: string;
+  user_name: string;
+  user_role: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  summary: string;
+  metadata: Record<string, unknown>;
   created_at: string;
 }
 

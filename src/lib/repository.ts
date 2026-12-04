@@ -3,10 +3,13 @@ import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
 import { readLocalDb, writeLocalDb } from "@/lib/local-store";
 import { calcGrossMarginPct, todayISO } from "@/lib/format";
 import type {
+  ActivityLog,
+  AppUser,
   CreatePurchaseInput,
   CreateSaleInput,
   Customer,
   Expense,
+  ExpenseCategory,
   MovementType,
   Product,
   Purchase,
@@ -16,6 +19,8 @@ import type {
   StockMovement,
   Supplier,
 } from "@/types/pos";
+import { hashPassword } from "@/lib/password";
+import type { SessionPayload } from "@/lib/session";
 
 export function getStorageMode(): "supabase" | "local" {
   return isSupabaseConfigured() ? "supabase" : "local";
@@ -806,18 +811,28 @@ export async function listExpenses(from?: string, to?: string): Promise<Expense[
     let q = sb
       .from("expenses")
       .select("*")
-      .order("expense_date", { ascending: false });
+      .order("expense_date", { ascending: false })
+      .order("created_at", { ascending: false });
     if (from) q = q.gte("expense_date", from);
     if (to) q = q.lte("expense_date", to);
     const { data, error } = await q;
     if (error) throw new Error(error.message);
-    return (data || []).map((e) => ({ ...e, amount: Number(e.amount ?? 0) }));
+    return (data || []).map((e) => ({
+      ...e,
+      amount: Number(e.amount ?? 0),
+      paid_to: e.paid_to ?? null,
+      reference_no: e.reference_no ?? null,
+      notes: e.notes ?? null,
+      recorded_by: e.recorded_by || "Admin",
+    }));
   }
-  return readLocalDb().expenses.filter((e) => {
-    if (from && e.expense_date < from) return false;
-    if (to && e.expense_date > to) return false;
-    return true;
-  });
+  return readLocalDb()
+    .expenses.filter((e) => {
+      if (from && e.expense_date < from) return false;
+      if (to && e.expense_date > to) return false;
+      return true;
+    })
+    .sort((a, b) => b.expense_date.localeCompare(a.expense_date));
 }
 
 export async function createExpense(
@@ -831,7 +846,14 @@ export async function createExpense(
       .select("*")
       .single();
     if (error) throw new Error(error.message);
-    return { ...data, amount: Number(data.amount ?? 0) };
+    return {
+      ...data,
+      amount: Number(data.amount ?? 0),
+      paid_to: data.paid_to ?? null,
+      reference_no: data.reference_no ?? null,
+      notes: data.notes ?? null,
+      recorded_by: data.recorded_by || "Admin",
+    };
   }
   const db = readLocalDb();
   const created: Expense = {
@@ -854,6 +876,309 @@ export async function deleteExpense(id: string): Promise<void> {
   const db = readLocalDb();
   db.expenses = db.expenses.filter((e) => e.id !== id);
   writeLocalDb(db);
+}
+
+// ============================================================================
+// CUSTOM EXPENSE CATEGORIES (Rent, Electricity Bill, Salaries, + Custom)
+// ============================================================================
+export async function listExpenseCategories(): Promise<ExpenseCategory[]> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("expense_categories")
+      .select("*")
+      .order("is_default", { ascending: false })
+      .order("name", { ascending: true });
+    if (error) throw new Error(error.message);
+    return (data || []) as ExpenseCategory[];
+  }
+  return readLocalDb().expense_categories;
+}
+
+export async function createExpenseCategory(
+  name: string,
+  description?: string | null
+): Promise<ExpenseCategory> {
+  const cleanName = name.trim();
+  if (!cleanName) throw new Error("Category name is required");
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("expense_categories")
+      .insert({
+        name: cleanName,
+        description: description?.trim() || null,
+        is_default: false,
+      })
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return data as ExpenseCategory;
+  }
+
+  const db = readLocalDb();
+  if (
+    db.expense_categories.some(
+      (c) => c.name.toLowerCase() === cleanName.toLowerCase()
+    )
+  ) {
+    throw new Error(`Expense category "${cleanName}" already exists`);
+  }
+  const created: ExpenseCategory = {
+    id: crypto.randomUUID(),
+    name: cleanName,
+    description: description?.trim() || null,
+    is_default: false,
+    created_at: new Date().toISOString(),
+  };
+  db.expense_categories.push(created);
+  writeLocalDb(db);
+  return created;
+}
+
+// ============================================================================
+// APP USERS (2 ADMIN LOGINS + POS CASHIER LOGINS)
+// ============================================================================
+export async function findUserByUsername(
+  username: string
+): Promise<(AppUser & { password_hash: string }) | null> {
+  const clean = username.trim().toLowerCase();
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("app_users")
+      .select("*")
+      .ilike("username", clean)
+      .single();
+    if (error || !data) return null;
+    return data as AppUser & { password_hash: string };
+  }
+  const db = readLocalDb();
+  return (
+    db.app_users.find((u) => u.username.toLowerCase() === clean) || null
+  );
+}
+
+export async function touchUserLogin(userId: string): Promise<void> {
+  const now = new Date().toISOString();
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    await sb.from("app_users").update({ last_login_at: now }).eq("id", userId);
+    return;
+  }
+  const db = readLocalDb();
+  const u = db.app_users.find((x) => x.id === userId);
+  if (u) {
+    u.last_login_at = now;
+    writeLocalDb(db);
+  }
+}
+
+export async function listUsers(): Promise<AppUser[]> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("app_users")
+      .select("id, username, full_name, role, is_active, last_login_at, created_at, updated_at")
+      .order("role", { ascending: true })
+      .order("username", { ascending: true });
+    if (error) throw new Error(error.message);
+    return (data || []) as AppUser[];
+  }
+  return readLocalDb().app_users.map(
+    ({ password_hash: _pw, ...safe }) => safe
+  );
+}
+
+export async function createUser(input: {
+  username: string;
+  full_name: string;
+  role: "admin" | "cashier";
+  password: string;
+}): Promise<AppUser> {
+  const username = input.username.trim().toLowerCase();
+  if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
+    throw new Error(
+      "Username must be 3-32 characters (letters, numbers, ., _, -)"
+    );
+  }
+  if (input.password.length < 6) {
+    throw new Error("Password must be at least 6 characters");
+  }
+  const password_hash = hashPassword(input.password);
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("app_users")
+      .insert({
+        username,
+        full_name: input.full_name.trim(),
+        role: input.role,
+        password_hash,
+        is_active: true,
+      })
+      .select("id, username, full_name, role, is_active, last_login_at, created_at, updated_at")
+      .single();
+    if (error) throw new Error(error.message);
+    return data as AppUser;
+  }
+
+  const db = readLocalDb();
+  if (db.app_users.some((u) => u.username.toLowerCase() === username)) {
+    throw new Error(`Username "${username}" already exists`);
+  }
+  const now = new Date().toISOString();
+  const created = {
+    id: crypto.randomUUID(),
+    username,
+    full_name: input.full_name.trim(),
+    role: input.role,
+    password_hash,
+    is_active: true,
+    last_login_at: null,
+    created_at: now,
+    updated_at: now,
+  };
+  db.app_users.push(created);
+  writeLocalDb(db);
+  const { password_hash: _pw, ...safe } = created;
+  return safe;
+}
+
+export async function updateUser(
+  id: string,
+  patch: {
+    full_name?: string;
+    role?: "admin" | "cashier";
+    is_active?: boolean;
+    password?: string;
+  }
+): Promise<AppUser> {
+  const updates: Record<string, unknown> = {};
+  if (patch.full_name !== undefined) updates.full_name = patch.full_name.trim();
+  if (patch.role !== undefined) updates.role = patch.role;
+  if (patch.is_active !== undefined) updates.is_active = patch.is_active;
+  if (patch.password && patch.password.length >= 6) {
+    updates.password_hash = hashPassword(patch.password);
+  }
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("app_users")
+      .update(updates)
+      .eq("id", id)
+      .select("id, username, full_name, role, is_active, last_login_at, created_at, updated_at")
+      .single();
+    if (error) throw new Error(error.message);
+    return data as AppUser;
+  }
+
+  const db = readLocalDb();
+  const idx = db.app_users.findIndex((u) => u.id === id);
+  if (idx === -1) throw new Error("User not found");
+  db.app_users[idx] = {
+    ...db.app_users[idx],
+    ...updates,
+    updated_at: new Date().toISOString(),
+  };
+  writeLocalDb(db);
+  const { password_hash: _pw, ...safe } = db.app_users[idx];
+  return safe;
+}
+
+// ============================================================================
+// ACTIVITY & AUDIT LOGS
+// ============================================================================
+export async function logActivity(entry: {
+  session?: SessionPayload | null;
+  action: string;
+  entity_type: string;
+  entity_id?: string | null;
+  summary: string;
+  metadata?: Record<string, unknown>;
+}): Promise<void> {
+  const row = {
+    user_id: entry.session?.userId ?? null,
+    username: entry.session?.username ?? "system",
+    user_name: entry.session?.fullName ?? "System",
+    user_role: entry.session?.role ?? "admin",
+    action: entry.action,
+    entity_type: entry.entity_type,
+    entity_id: entry.entity_id ?? null,
+    summary: entry.summary,
+    metadata: entry.metadata ?? {},
+  };
+
+  try {
+    if (isSupabaseConfigured()) {
+      const sb = getSupabaseServerClient();
+      await sb.from("activity_logs").insert(row);
+      return;
+    }
+    const db = readLocalDb();
+    db.activity_logs.unshift({
+      id: crypto.randomUUID(),
+      ...row,
+      created_at: new Date().toISOString(),
+    });
+    if (db.activity_logs.length > 2000) {
+      db.activity_logs = db.activity_logs.slice(0, 2000);
+    }
+    writeLocalDb(db);
+  } catch {
+    // Audit logging should never crash primary business transactions
+  }
+}
+
+export async function listActivityLogs(filters?: {
+  from?: string;
+  to?: string;
+  action?: string;
+  username?: string;
+  limit?: number;
+}): Promise<ActivityLog[]> {
+  const limit = Math.min(500, filters?.limit ?? 200);
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    let q = sb
+      .from("activity_logs")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (filters?.from) q = q.gte("created_at", `${filters.from}T00:00:00.000Z`);
+    if (filters?.to) q = q.lte("created_at", `${filters.to}T23:59:59.999Z`);
+    if (filters?.action && filters.action !== "ALL") {
+      q = q.eq("action", filters.action);
+    }
+    if (filters?.username && filters.username !== "ALL") {
+      q = q.eq("username", filters.username);
+    }
+    const { data, error } = await q;
+    if (error) throw new Error(error.message);
+    return (data || []) as ActivityLog[];
+  }
+
+  return readLocalDb()
+    .activity_logs.filter((l) => {
+      const d = l.created_at.slice(0, 10);
+      if (filters?.from && d < filters.from) return false;
+      if (filters?.to && d > filters.to) return false;
+      if (filters?.action && filters.action !== "ALL" && l.action !== filters.action) {
+        return false;
+      }
+      if (
+        filters?.username &&
+        filters.username !== "ALL" &&
+        l.username !== filters.username
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .slice(0, limit);
 }
 
 export async function listStockMovements(limit = 150): Promise<StockMovement[]> {

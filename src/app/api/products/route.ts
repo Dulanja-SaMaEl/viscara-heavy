@@ -1,6 +1,13 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { createProduct, getStorageMode, listProducts } from "@/lib/repository";
+import {
+  createProduct,
+  getStorageMode,
+  listProducts,
+  logActivity,
+} from "@/lib/repository";
+import { requireApiAuth } from "@/lib/server-auth";
+import { formatLKR } from "@/lib/format";
 
 const createProductSchema = z.object({
   sku: z.string().min(1),
@@ -24,11 +31,23 @@ const createProductSchema = z.object({
 });
 
 export async function GET(req: Request) {
+  const { session, errorResponse } = await requireApiAuth(["admin", "cashier"]);
+  if (errorResponse) return errorResponse;
   try {
     const { searchParams } = new URL(req.url);
-    const includeInactive = searchParams.get("includeInactive") === "true";
+    const includeInactive =
+      session.role === "admin" &&
+      searchParams.get("includeInactive") === "true";
     const products = await listProducts(includeInactive);
-    return NextResponse.json({ products, storage_mode: getStorageMode() });
+    // Hide purchase cost from POS cashier responses
+    const safeProducts =
+      session.role === "cashier"
+        ? products.map((p) => ({ ...p, purchase_price: 0 }))
+        : products;
+    return NextResponse.json({
+      products: safeProducts,
+      storage_mode: getStorageMode(),
+    });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to load products" },
@@ -38,6 +57,8 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const { session, errorResponse } = await requireApiAuth(["admin"]);
+  if (errorResponse) return errorResponse;
   try {
     const body = await req.json();
     const parsed = createProductSchema.parse(body);
@@ -62,6 +83,13 @@ export async function POST(req: Request) {
       remarks: parsed.remarks?.trim() || null,
       source_sheet: parsed.source_sheet ?? "Manual Entry",
       is_active: true,
+    });
+    await logActivity({
+      session,
+      action: "PRODUCT_CREATED",
+      entity_type: "product",
+      entity_id: created.sku,
+      summary: `Added product ${created.sku} — ${created.name} (Sell ${formatLKR(created.selling_price)})`,
     });
     return NextResponse.json({ product: created }, { status: 201 });
   } catch (err) {

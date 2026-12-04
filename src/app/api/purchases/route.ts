@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { createPurchase, listPurchases } from "@/lib/repository";
+import { createPurchase, listPurchases, logActivity } from "@/lib/repository";
+import { requireApiAuth } from "@/lib/server-auth";
+import { formatLKR } from "@/lib/format";
 
 const purchaseSchema = z.object({
   supplier_id: z.string().nullable().optional(),
@@ -21,6 +23,8 @@ const purchaseSchema = z.object({
 });
 
 export async function GET() {
+  const { errorResponse } = await requireApiAuth(["admin"]);
+  if (errorResponse) return errorResponse;
   try {
     const purchases = await listPurchases();
     return NextResponse.json({ purchases });
@@ -33,10 +37,24 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const { session, errorResponse } = await requireApiAuth(["admin"]);
+  if (errorResponse) return errorResponse;
   try {
     const body = await req.json();
     const parsed = purchaseSchema.parse(body);
     const purchase = await createPurchase(parsed);
+    await logActivity({
+      session,
+      action: "PURCHASE_RECORDED",
+      entity_type: "purchase",
+      entity_id: purchase.grn_number,
+      summary: `Recorded ${purchase.grn_number} from ${purchase.supplier_name} (${formatLKR(purchase.total_amount)})`,
+      metadata: {
+        grn_number: purchase.grn_number,
+        total_amount: purchase.total_amount,
+        lines: parsed.items.length,
+      },
+    });
     return NextResponse.json({ purchase }, { status: 201 });
   } catch (err) {
     return NextResponse.json(

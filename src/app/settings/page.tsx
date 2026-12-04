@@ -140,11 +140,15 @@ export default function SettingsPage() {
           {storageMode === "local" && (
             <div className="mt-4 grid grid-cols-1 gap-3 rounded-lg border border-line bg-surface-subtle p-4 text-xs md:grid-cols-3">
               <div>
-                <div className="font-bold text-ink">1. Run Schema SQL</div>
+                <div className="font-bold text-ink">1. Run Schema & Auth SQL</div>
                 <p className="mt-1 text-ink-secondary">
-                  Open Supabase SQL Editor and execute{" "}
+                  In Supabase SQL Editor run{" "}
                   <code className="rounded bg-canvas px-1 py-0.5 font-mono text-[11px]">
-                    supabase/migrations/001_initial_schema.sql
+                    001_initial_schema.sql
+                  </code>{" "}
+                  and{" "}
+                  <code className="rounded bg-canvas px-1 py-0.5 font-mono text-[11px]">
+                    002_auth_expenses_logs.sql
                   </code>
                 </p>
               </div>

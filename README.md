@@ -14,8 +14,16 @@ All 6 sheets (`MOTORCYCLE OILS`, `DIESEL OILS`, `PETROL CAR OIL`, `AUTOMOTIVE OI
 
 ### 1. Set Up Supabase Database
 1. Create a new project at [supabase.com](https://supabase.com).
-2. Open **SQL Editor** and run [`supabase/migrations/001_initial_schema.sql`](./supabase/migrations/001_initial_schema.sql) (creates all tables, indexes, RLS policies, and atomic stock/invoice RPCs).
-3. Run [`supabase/seed.sql`](./supabase/seed.sql) in **SQL Editor** (or run `npm run seed:supabase` after setting `.env.local`) to load all 137 Viscara products and default suppliers.
+2. Open **SQL Editor** and run [`supabase/migrations/001_initial_schema.sql`](./supabase/migrations/001_initial_schema.sql) (core POS, inventory, sales, purchases & atomic RPCs).
+3. Run [`supabase/migrations/002_auth_expenses_logs.sql`](./supabase/migrations/002_auth_expenses_logs.sql) (custom expense categories, 2 Admin + POS User logins, and activity logs).
+4. Run [`supabase/seed.sql`](./supabase/seed.sql) in **SQL Editor** (or run `npm run seed:supabase`) to load all 137 Viscara products and default suppliers.
+
+### Default Staff Logins (Change Passwords in `/activity` -> Staff Logins)
+| Role | Username | Default Password | Access |
+| --- | --- | --- | --- |
+| **Admin 1** | `admin1` | `Viscara@2026` | Full access (POS, Dashboard, Inventory, Purchases, Sales, Expenses, Reports, Logs, Users, Settings) |
+| **Admin 2** | `admin2` | `Viscara@2026` | Full access to everything |
+| **POS User** | `cashier` | `Pos@2026` | POS Counter & Printable Invoices (80mm / A4) ONLY (purchase costs & reports hidden) |
 
 ### 2. Configure Environment Variables (Publishable Key + Secret Key)
 Copy `.env.example` to `.env.local` for local dev, or add these in **Vercel → Project Settings → Environment Variables** (found under **Supabase Dashboard → Project Settings → API Keys**):

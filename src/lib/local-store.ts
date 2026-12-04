@@ -3,8 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import seedCatalog from "@/data/seed-catalog.json";
 import type {
+  ActivityLog,
+  AppUser,
   Customer,
   Expense,
+  ExpenseCategory,
   Product,
   Purchase,
   Sale,
@@ -12,6 +15,10 @@ import type {
   StockMovement,
   Supplier,
 } from "@/types/pos";
+
+export interface LocalUserRecord extends AppUser {
+  password_hash: string;
+}
 
 export interface LocalDatabase {
   settings: ShopSettings;
@@ -22,6 +29,9 @@ export interface LocalDatabase {
   purchases: Purchase[];
   stock_movements: StockMovement[];
   expenses: Expense[];
+  expense_categories: ExpenseCategory[];
+  app_users: LocalUserRecord[];
+  activity_logs: ActivityLog[];
   invoice_seq: number;
   grn_seq: number;
 }
@@ -392,14 +402,81 @@ function buildInitialDb(): LocalDatabase {
     });
   }
 
+  const expense_categories: ExpenseCategory[] = [
+    { id: uuid(), name: "Rent", description: "Monthly shop & yard rent", is_default: true, created_at: now },
+    { id: uuid(), name: "Electricity Bill", description: "CEB / LECO electricity utility bill", is_default: true, created_at: now },
+    { id: uuid(), name: "Salaries", description: "Staff wages, commissions & allowances", is_default: true, created_at: now },
+    { id: uuid(), name: "Water Bill", description: "Monthly water board bill", is_default: true, created_at: now },
+    { id: uuid(), name: "Transport & Delivery", description: "Fuel, courier & stock transport charges", is_default: true, created_at: now },
+    { id: uuid(), name: "Shop Maintenance", description: "Repairs, cleaning & workshop upkeep", is_default: true, created_at: now },
+    { id: uuid(), name: "Supplies & Packaging", description: "Receipt paper rolls, bags, funnels & rags", is_default: true, created_at: now },
+    { id: uuid(), name: "General", description: "Miscellaneous shop expenses", is_default: true, created_at: now },
+  ];
+
+  const app_users: LocalUserRecord[] = [
+    {
+      id: uuid(),
+      username: "admin1",
+      full_name: "Admin 1 (Owner)",
+      role: "admin",
+      password_hash: "scrypt:viscara_salt_admin1_2026:0b197c00bc349bb9d3d57fa02c044dbfc6a6e59262e720cb176097a57ee27d76b3211d47b11d0909bf8b36145d43e80d9c4a4be732854fc7d33a406ab3c5640d",
+      is_active: true,
+      last_login_at: null,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: uuid(),
+      username: "admin2",
+      full_name: "Admin 2 (Manager)",
+      role: "admin",
+      password_hash: "scrypt:viscara_salt_admin2_2026:677026855820fe5b4a48e53888a38647fc08ae9b7427b78c9465689fa66de2e0357dfc330cee263eea80f2b473d7fe7692413071a6523b997b23f496976069a8",
+      is_active: true,
+      last_login_at: null,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: uuid(),
+      username: "cashier",
+      full_name: "POS Counter User",
+      role: "cashier",
+      password_hash: "scrypt:viscara_salt_cashier_2026:833e1fe397a3bd3d2873578dafc502be7451b1561f6c3340136cb629b316e799537396efa19c7c8e6a7293872ee94c32ad9bf0292fdb0e2a9435b78fed8d851b",
+      is_active: true,
+      last_login_at: null,
+      created_at: now,
+      updated_at: now,
+    },
+  ];
+
   const expenses: Expense[] = [
     {
       id: uuid(),
-      category: "Utilities",
-      description: "Shop electricity & counter supplies",
-      amount: 2500,
-      payment_method: "cash",
+      category: "Electricity Bill",
+      description: "Monthly CEB shop electricity bill",
+      amount: 12500,
+      payment_method: "bank_transfer",
+      paid_to: "CEB",
+      reference_no: "CEB-2026-12",
+      notes: "Shop lighting & air compressor",
+      recorded_by: "Admin 1 (Owner)",
       expense_date: new Date().toISOString().slice(0, 10),
+      created_at: now,
+    },
+  ];
+
+  const activity_logs: ActivityLog[] = [
+    {
+      id: uuid(),
+      user_id: app_users[0].id,
+      username: "admin1",
+      user_name: "Admin 1 (Owner)",
+      user_role: "admin",
+      action: "SYSTEM_INITIALIZED",
+      entity_type: "system",
+      entity_id: "seed-2026",
+      summary: "Loaded 137 normalized products from OIL selling pricing 2026.xlsx",
+      metadata: { products: products.length },
       created_at: now,
     },
   ];
@@ -413,6 +490,9 @@ function buildInitialDb(): LocalDatabase {
     purchases,
     stock_movements,
     expenses,
+    expense_categories,
+    app_users,
+    activity_logs,
     invoice_seq: invSeq,
     grn_seq: 1002,
   };
@@ -423,7 +503,19 @@ export function readLocalDb(): LocalDatabase {
   try {
     if (fs.existsSync(DATA_FILE)) {
       const raw = fs.readFileSync(DATA_FILE, "utf8");
-      memoryDb = JSON.parse(raw) as LocalDatabase;
+      const parsed = JSON.parse(raw) as Partial<LocalDatabase>;
+      const fallback = buildInitialDb();
+      memoryDb = {
+        ...fallback,
+        ...parsed,
+        expense_categories: parsed.expense_categories?.length
+          ? parsed.expense_categories
+          : fallback.expense_categories,
+        app_users: parsed.app_users?.length
+          ? parsed.app_users
+          : fallback.app_users,
+        activity_logs: parsed.activity_logs ?? fallback.activity_logs,
+      };
       return memoryDb;
     }
   } catch {
