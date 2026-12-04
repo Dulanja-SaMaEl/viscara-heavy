@@ -243,12 +243,14 @@ export function printInvoiceDocument(
   }
 
   const thermalStyles = `
+    @page {
+      margin: 0 !important;
+    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 72mm;
-      height: auto;
-      margin: 0;
-      padding: 0;
+      margin: 0 !important;
+      padding: 0 !important;
       background: #fff;
       color: #000;
       font-family: "Courier New", Consolas, monospace;
@@ -257,7 +259,13 @@ export function printInvoiceDocument(
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }
-    .receipt { width: 70mm; padding: 2mm 2.5mm 3mm 2mm; }
+    .receipt {
+      width: 70mm;
+      margin: 0;
+      padding: 2mm 2mm 4mm 2mm;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
     .center { text-align: center; }
     .shop-name { font-size: 14px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.2px; }
     .sub { font-size: 9.5px; margin-top: 2px; }
@@ -315,21 +323,11 @@ export function printInvoiceDocument(
   `;
 
   doc.open();
-  doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><title>${esc(sale.invoice_number)}</title><style id="base-style">${format === "thermal" ? thermalStyles : a4Styles}</style></head><body>${format === "thermal" ? buildThermalHtml(sale, settings) : buildA4Html(sale, settings)}</body></html>`);
+  doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><title></title><style id="base-style">${format === "thermal" ? thermalStyles : a4Styles}</style></head><body>${format === "thermal" ? buildThermalHtml(sale, settings) : buildA4Html(sale, settings)}</body></html>`);
   doc.close();
 
   setTimeout(() => {
     try {
-      if (format === "thermal") {
-        const root = doc.getElementById("receipt-root");
-        const heightPx = root ? root.scrollHeight : doc.body.scrollHeight;
-        // Convert CSS px (96dpi) -> mm and add 6mm cut margin so printer stops immediately after footer
-        const heightMm = Math.max(45, Math.ceil(heightPx * 0.264583) + 6);
-        const pageStyle = doc.createElement("style");
-        pageStyle.textContent = `@page { size: 72mm ${heightMm}mm; margin: 0; }`;
-        doc.head.appendChild(pageStyle);
-      }
-
       iframe.contentWindow?.focus();
       iframe.contentWindow?.print();
     } finally {
