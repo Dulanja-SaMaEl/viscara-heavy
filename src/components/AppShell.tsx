@@ -81,7 +81,7 @@ export function ViscaraLogo({ light = false }: { light?: boolean }) {
             light ? "text-white" : "text-ink"
           )}
         >
-          VISCARA
+          VISCARA HEAVY
         </div>
         <div
           className={cn(

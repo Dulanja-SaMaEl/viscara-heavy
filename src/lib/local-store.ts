@@ -49,12 +49,12 @@ function buildInitialDb(): LocalDatabase {
 
   const settings: ShopSettings = {
     id: 1,
-    shop_name: "VISCARA LUBRICANT SHOP",
+    shop_name: "Viscara Heavy",
     tagline: "Genuine Oils, Fluids & Automotive Lubricants",
-    address: "No. 42, Main Road, Colombo, Sri Lanka",
-    phone: "+94 77 000 0000",
-    email: "sales@viscara.lk",
-    registration_no: "BR-VIS-2026",
+    address: "Negambo Road, Malkaduwawa, Kurunegala",
+    phone: "0719355558",
+    email: "",
+    registration_no: "",
     currency: "LKR",
     currency_symbol: "Rs.",
     invoice_prefix: "VIS",
@@ -62,7 +62,7 @@ function buildInitialDb(): LocalDatabase {
     tax_enabled: false,
     tax_rate: 0,
     receipt_footer:
-      "Thank you for choosing Viscara Lubricants! Keep your receipt for service warranty.",
+      "Thank you for choosing Viscara Heavy! Goods once sold cannot be returned unless sealed.",
     default_reorder_level: 3,
     updated_at: now,
   };

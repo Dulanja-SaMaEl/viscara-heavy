@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ExternalLink, FileText, Printer, Receipt, X } from "lucide-react";
 import { cn, formatDateTime, formatLKR, formatQty } from "@/lib/format";
+import { printInvoiceDocument } from "@/lib/print-invoice";
 import type { Sale, ShopSettings } from "@/types/pos";
 
 const PAYMENT_LABELS: Record<string, string> = {
@@ -24,7 +25,7 @@ export function ThermalReceiptView({
   const items = sale.items || [];
 
   return (
-    <div className="mx-auto w-[302px] bg-white p-4 font-mono text-[11px] leading-[1.45] text-black print:w-[80mm] print:p-2">
+    <div className="mx-auto w-[272px] bg-white px-3 py-3 font-mono text-[11px] leading-[1.4] text-black print:w-[70mm] print:p-2">
       <div className="text-center">
         <div className="text-[15px] font-bold tracking-tight uppercase">
           {settings.shop_name}
@@ -160,8 +161,8 @@ export function ThermalReceiptView({
       <div className="text-center text-[10px] leading-relaxed text-neutral-700">
         {settings.receipt_footer}
       </div>
-      <div className="mt-2 text-center text-[9px] text-neutral-500">
-        Powered by VISCARA POS
+      <div className="mt-1.5 text-center text-[9.5px] font-bold text-black">
+        Powered By Monolith LK 0765917189
       </div>
     </div>
   );
@@ -397,6 +398,9 @@ export function A4InvoiceView({
           Authorized Signature ({sale.cashier_name})
         </div>
       </div>
+      <div className="mt-6 text-center text-[11px] font-semibold text-neutral-500">
+        Powered By Monolith LK 0765917189
+      </div>
     </div>
   );
 }
@@ -423,15 +427,7 @@ export function InvoicePrintModal({
   }, [onClose]);
 
   const handlePrint = () => {
-    if (format === "thermal") {
-      document.body.classList.add("print-thermal");
-    } else {
-      document.body.classList.remove("print-thermal");
-    }
-    window.print();
-    setTimeout(() => {
-      document.body.classList.remove("print-thermal");
-    }, 500);
+    printInvoiceDocument(sale, settings, format);
   };
 
   return (

@@ -18,10 +18,10 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.shop_settings (
   id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-  shop_name text NOT NULL DEFAULT 'VISCARA LUBRICANT SHOP',
+  shop_name text NOT NULL DEFAULT 'Viscara Heavy',
   tagline text NOT NULL DEFAULT 'Genuine Oils, Fluids & Automotive Lubricants',
-  address text NOT NULL DEFAULT 'Main Street, Sri Lanka',
-  phone text NOT NULL DEFAULT '+94 77 000 0000',
+  address text NOT NULL DEFAULT 'Negambo Road, Malkaduwawa, Kurunegala',
+  phone text NOT NULL DEFAULT '0719355558',
   email text DEFAULT '',
   registration_no text DEFAULT '',
   currency text NOT NULL DEFAULT 'LKR',
@@ -30,12 +30,18 @@ CREATE TABLE IF NOT EXISTS public.shop_settings (
   default_invoice_format text NOT NULL DEFAULT 'thermal' CHECK (default_invoice_format IN ('thermal', 'a4')),
   tax_enabled boolean NOT NULL DEFAULT false,
   tax_rate numeric(5,2) NOT NULL DEFAULT 0.00,
-  receipt_footer text NOT NULL DEFAULT 'Thank you for choosing Viscara Lubricants! Goods once sold cannot be returned unless sealed.',
+  receipt_footer text NOT NULL DEFAULT 'Thank you for choosing Viscara Heavy! Goods once sold cannot be returned unless sealed.',
   default_reorder_level numeric(12,3) NOT NULL DEFAULT 3,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-INSERT INTO public.shop_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+INSERT INTO public.shop_settings (id, shop_name, address, phone, receipt_footer)
+VALUES (1, 'Viscara Heavy', 'Negambo Road, Malkaduwawa, Kurunegala', '0719355558', 'Thank you for choosing Viscara Heavy! Goods once sold cannot be returned unless sealed.')
+ON CONFLICT (id) DO UPDATE SET
+  shop_name = EXCLUDED.shop_name,
+  address = EXCLUDED.address,
+  phone = EXCLUDED.phone,
+  receipt_footer = EXCLUDED.receipt_footer;
 
 -- ----------------------------------------------------------------------------
 -- 2. PRODUCTS (Normalized from OIL selling pricing 2026.xlsx)

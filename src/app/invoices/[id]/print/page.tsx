@@ -9,6 +9,7 @@ import {
   ThermalReceiptView,
 } from "@/components/PrintableInvoice";
 import { cn } from "@/lib/format";
+import { printInvoiceDocument } from "@/lib/print-invoice";
 import type { Sale, ShopSettings } from "@/types/pos";
 
 function PrintInvoiceContent({ id }: { id: string }) {
@@ -38,13 +39,8 @@ function PrintInvoiceContent({ id }: { id: string }) {
   }, [id, searchParams]);
 
   const triggerPrint = () => {
-    if (format === "thermal") {
-      document.body.classList.add("print-thermal");
-    } else {
-      document.body.classList.remove("print-thermal");
-    }
-    window.print();
-    setTimeout(() => document.body.classList.remove("print-thermal"), 400);
+    if (!sale || !settings) return;
+    printInvoiceDocument(sale, settings, format);
   };
 
   if (error) {

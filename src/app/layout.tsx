@@ -3,9 +3,9 @@ import { ToasterProvider } from "@/components/ToasterProvider";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "VISCARA — Lubricant Shop POS & Reports",
+  title: "Viscara Heavy — Lubricant Shop POS & Reports",
   description:
-    "Point of Sale, Inventory Pricing Matrix, Purchase GRN, Printable 80mm/A4 Invoices, and Business Reporting System for Viscara Lubricant Shop.",
+    "Point of Sale, Inventory Pricing Matrix, Purchase GRN, Printable 80mm/A4 Invoices, and Business Reporting System for Viscara Heavy.",
 };
 
 export default function RootLayout({
