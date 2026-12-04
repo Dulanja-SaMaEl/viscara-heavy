@@ -1,0 +1,962 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Banknote,
+  Car,
+  CreditCard,
+  Droplets,
+  Landmark,
+  Minus,
+  Plus,
+  Printer,
+  Search,
+  ShoppingBag,
+  Trash2,
+  User,
+  Wallet,
+  X,
+} from "lucide-react";
+import { toast } from "sonner";
+import { InvoicePrintModal } from "@/components/PrintableInvoice";
+import { cn, formatLKR, formatQty } from "@/lib/format";
+import {
+  PRODUCT_CATEGORIES,
+  type Customer,
+  type PaymentMethod,
+  type Product,
+  type Sale,
+  type ShopSettings,
+} from "@/types/pos";
+
+interface CartLine {
+  product: Product;
+  quantity: number;
+  unitPrice: number;
+  discount: number;
+}
+
+const LOOSE_PRESETS = [0.5, 1, 1.5, 2, 3, 5];
+
+export function PosTerminal() {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [settings, setSettings] = useState<ShopSettings | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // Filters
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState<string>("ALL");
+  const [brandFilter, setBrandFilter] = useState<string>("ALL");
+  const [looseOnly, setLooseOnly] = useState(false);
+
+  // Cart & Checkout
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>("");
+  const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [vehicleNo, setVehicleNo] = useState("");
+  const [billDiscount, setBillDiscount] = useState<string>("0");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
+  const [amountTendered, setAmountTendered] = useState<string>("");
+  const [cashierName, setCashierName] = useState("Counter 1");
+  const [notes, setNotes] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  // Post-sale printable invoice modal
+  const [completedSale, setCompletedSale] = useState<Sale | null>(null);
+
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [pRes, cRes, sRes] = await Promise.all([
+        fetch("/api/products"),
+        fetch("/api/customers"),
+        fetch("/api/settings"),
+      ]);
+      const [pData, cData, sData] = await Promise.all([
+        pRes.json(),
+        cRes.json(),
+        sRes.json(),
+      ]);
+      setProducts(pData.products || []);
+      setCustomers(cData.customers || []);
+      setSettings(sData.settings || null);
+    } catch {
+      toast.error("Failed to load POS catalog");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  // Keyboard shortcuts: "/" focuses search, "F9" submits checkout
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === "/" &&
+        document.activeElement?.tagName !== "INPUT" &&
+        document.activeElement?.tagName !== "TEXTAREA"
+      ) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const activeProducts = useMemo(
+    () => products.filter((p) => p.pricing_status === "active" && p.selling_price > 0),
+    [products]
+  );
+
+  const brands = useMemo(() => {
+    const set = new Set<string>();
+    activeProducts.forEach((p) => {
+      if (category === "ALL" || p.category === category) {
+        set.add(p.brand);
+      }
+    });
+    return Array.from(set).sort();
+  }, [activeProducts, category]);
+
+  const filteredProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return activeProducts.filter((p) => {
+      if (category !== "ALL" && p.category !== category) return false;
+      if (brandFilter !== "ALL" && p.brand !== brandFilter) return false;
+      if (looseOnly && !p.is_loose) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        (p.legacy_code && p.legacy_code.toLowerCase().includes(q)) ||
+        p.brand.toLowerCase().includes(q) ||
+        (p.viscosity_grade && p.viscosity_grade.toLowerCase().includes(q)) ||
+        p.pack_size.toLowerCase().includes(q)
+      );
+    });
+  }, [activeProducts, category, brandFilter, looseOnly, search]);
+
+  const addToCart = (product: Product) => {
+    setCart((prev) => {
+      const idx = prev.findIndex((line) => line.product.id === product.id);
+      if (idx !== -1) {
+        const next = [...prev];
+        const step = product.is_loose ? 0.5 : 1;
+        next[idx] = {
+          ...next[idx],
+          quantity: Number((next[idx].quantity + step).toFixed(2)),
+        };
+        return next;
+      }
+      return [
+        ...prev,
+        {
+          product,
+          quantity: 1,
+          unitPrice: product.selling_price,
+          discount: 0,
+        },
+      ];
+    });
+  };
+
+  const updateLineQty = (productId: string, qty: number) => {
+    if (qty <= 0) {
+      setCart((prev) => prev.filter((l) => l.product.id !== productId));
+      return;
+    }
+    setCart((prev) =>
+      prev.map((l) =>
+        l.product.id === productId
+          ? { ...l, quantity: Number(qty.toFixed(3)) }
+          : l
+      )
+    );
+  };
+
+  const updateLinePrice = (productId: string, unitPrice: number) => {
+    setCart((prev) =>
+      prev.map((l) =>
+        l.product.id === productId
+          ? { ...l, unitPrice: Math.max(0, unitPrice) }
+          : l
+      )
+    );
+  };
+
+  const updateLineDiscount = (productId: string, discount: number) => {
+    setCart((prev) =>
+      prev.map((l) =>
+        l.product.id === productId
+          ? { ...l, discount: Math.max(0, discount) }
+          : l
+      )
+    );
+  };
+
+  const removeLine = (productId: string) => {
+    setCart((prev) => prev.filter((l) => l.product.id !== productId));
+  };
+
+  const handleSelectCustomer = (id: string) => {
+    setSelectedCustomerId(id);
+    if (!id) {
+      setCustomerName("");
+      setCustomerPhone("");
+      setVehicleNo("");
+      return;
+    }
+    const found = customers.find((c) => c.id === id);
+    if (found) {
+      setCustomerName(found.name);
+      setCustomerPhone(found.phone || "");
+      setVehicleNo(found.vehicle_no || "");
+    }
+  };
+
+  const totals = useMemo(() => {
+    let subtotal = 0;
+    let totalCost = 0;
+    for (const line of cart) {
+      const lt = Math.max(0, line.quantity * line.unitPrice - line.discount);
+      subtotal += lt;
+      totalCost += line.quantity * line.product.purchase_price;
+    }
+    const orderDisc = Math.max(0, Number(billDiscount) || 0);
+    const netPreTax = Math.max(0, subtotal - orderDisc);
+    const taxRate =
+      settings?.tax_enabled && settings.tax_rate > 0 ? settings.tax_rate : 0;
+    const taxAmount = Number(((netPreTax * taxRate) / 100).toFixed(2));
+    const grandTotal = Number((netPreTax + taxAmount).toFixed(2));
+    const grossProfit = Number((netPreTax - totalCost).toFixed(2));
+    const tenderedNum =
+      paymentMethod === "cash"
+        ? Number(amountTendered) || grandTotal
+        : grandTotal;
+    const changeDue =
+      paymentMethod === "cash"
+        ? Math.max(0, Number((tenderedNum - grandTotal).toFixed(2)))
+        : 0;
+
+    return {
+      subtotal,
+      orderDisc,
+      taxAmount,
+      grandTotal,
+      grossProfit,
+      tenderedNum,
+      changeDue,
+    };
+  }, [cart, billDiscount, settings, paymentMethod, amountTendered]);
+
+  const handleCheckout = async () => {
+    if (cart.length === 0) {
+      toast.error("Add products to the cart before completing a sale.");
+      return;
+    }
+    if (
+      paymentMethod === "cash" &&
+      amountTendered !== "" &&
+      Number(amountTendered) < totals.grandTotal
+    ) {
+      toast.error("Cash tendered is less than the grand total.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/sales", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customer_id: selectedCustomerId || null,
+          customer_name: customerName.trim() || "Walk-in Customer",
+          customer_phone: customerPhone.trim() || null,
+          vehicle_no: vehicleNo.trim().toUpperCase() || null,
+          discount_amount: totals.orderDisc,
+          payment_method: paymentMethod,
+          amount_tendered:
+            paymentMethod === "cash"
+              ? Number(amountTendered) || totals.grandTotal
+              : totals.grandTotal,
+          cashier_name: cashierName.trim() || "Counter 1",
+          notes: notes.trim() || null,
+          items: cart.map((line) => ({
+            product_id: line.product.id,
+            quantity: line.quantity,
+            unit_price: line.unitPrice,
+            discount_amount: line.discount,
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Checkout failed");
+
+      toast.success(`Invoice ${data.sale.invoice_number} created`);
+      setCompletedSale(data.sale);
+      setCart([]);
+      setBillDiscount("0");
+      setAmountTendered("");
+      setSelectedCustomerId("");
+      setCustomerName("");
+      setCustomerPhone("");
+      setVehicleNo("");
+      setNotes("");
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Checkout failed");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="no-print grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_420px]">
+        {/* LEFT: Product Catalog & Filters */}
+        <section className="flex flex-col gap-3">
+          {/* Page Control Bar */}
+          <div className="rounded-xl border border-line bg-surface p-3.5 shadow-2xs">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative min-w-[220px] flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted" />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search oil name, grade (10W-30, 15W-40), brand, or SKU...  [/]"
+                  className="h-10 w-full rounded-lg border border-line bg-surface-subtle pr-8 pl-9 text-sm text-ink placeholder:text-ink-muted focus:border-brand focus:bg-white"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch("")}
+                    className="absolute top-1/2 right-2.5 -translate-y-1/2 text-ink-muted hover:text-ink"
+                    aria-label="Clear search"
+                  >
+                    <X className="size-4" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                value={brandFilter}
+                onChange={(e) => setBrandFilter(e.target.value)}
+                aria-label="Filter by brand"
+                className="h-10 rounded-lg border border-line bg-surface-subtle px-3 text-xs font-semibold text-ink"
+              >
+                <option value="ALL">All Brands ({brands.length})</option>
+                {brands.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setLooseOnly((v) => !v)}
+                className={cn(
+                  "inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold",
+                  looseOnly
+                    ? "border-brand bg-brand-soft text-brand"
+                    : "border-line bg-surface-subtle text-ink-secondary hover:text-ink"
+                )}
+              >
+                <Droplets className="size-3.5" />
+                Loose Oils
+              </button>
+            </div>
+
+            {/* Category Pills */}
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCategory("ALL");
+                  setBrandFilter("ALL");
+                }}
+                className={cn(
+                  "rounded-md px-3 py-1.5 text-xs font-semibold",
+                  category === "ALL"
+                    ? "bg-[#141416] text-white"
+                    : "bg-canvas text-ink-secondary hover:bg-line/70 hover:text-ink"
+                )}
+              >
+                All ({activeProducts.length})
+              </button>
+              {PRODUCT_CATEGORIES.map((cat) => {
+                const count = activeProducts.filter(
+                  (p) => p.category === cat
+                ).length;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      setCategory(cat);
+                      setBrandFilter("ALL");
+                    }}
+                    className={cn(
+                      "rounded-md px-3 py-1.5 text-xs font-semibold",
+                      category === cat
+                        ? "bg-brand text-white"
+                        : "bg-canvas text-ink-secondary hover:bg-line/70 hover:text-ink"
+                    )}
+                  >
+                    {cat}{" "}
+                    <span className="opacity-75">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Product Grid */}
+          {loading ? (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {Array.from({ length: 9 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="h-32 animate-pulse rounded-xl border border-line bg-surface"
+                />
+              ))}
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line-strong bg-surface py-16 text-center">
+              <ShoppingBag className="size-8 text-ink-muted" />
+              <p className="mt-3 text-sm font-semibold text-ink">
+                No priced products match your filter
+              </p>
+              <p className="mt-1 text-xs text-ink-muted">
+                Clear filters or activate pending-price items in Inventory &
+                Pricing.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredProducts.map((prod) => {
+                const inCart = cart.find((c) => c.product.id === prod.id);
+                const isLow =
+                  prod.current_stock > 0 &&
+                  prod.current_stock <= prod.reorder_level;
+                const isOut = prod.current_stock <= 0;
+
+                return (
+                  <button
+                    key={prod.id}
+                    type="button"
+                    onClick={() => addToCart(prod)}
+                    className={cn(
+                      "group relative flex flex-col justify-between rounded-xl border bg-surface p-3.5 text-left shadow-2xs hover:border-brand hover:shadow-sm",
+                      inCart
+                        ? "border-brand ring-1 ring-brand/30"
+                        : "border-line"
+                    )}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] font-medium text-ink-muted">
+                          {prod.sku}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {prod.viscosity_grade && (
+                            <span className="rounded bg-[#141416] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                              {prod.viscosity_grade}
+                            </span>
+                          )}
+                          {prod.is_loose && (
+                            <span className="rounded bg-brand-soft px-1.5 py-0.5 font-mono text-[10px] font-bold text-brand">
+                              LOOSE
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="mt-2 line-clamp-2 text-[13.5px] font-bold leading-snug text-ink group-hover:text-brand">
+                        {prod.name}
+                      </div>
+
+                      <div className="mt-1 flex items-center gap-1.5 text-[11.5px] text-ink-secondary">
+                        <span className="font-semibold">{prod.brand}</span>
+                        <span>·</span>
+                        <span>{prod.pack_size}</span>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 flex items-end justify-between border-t border-line/80 pt-2.5">
+                      <div>
+                        <div className="font-mono text-[15px] font-extrabold text-ink tabular-nums">
+                          {formatLKR(prod.selling_price)}
+                        </div>
+                        {prod.min_selling_price && (
+                          <div className="font-mono text-[10px] text-ink-muted tabular-nums">
+                            Floor {formatLKR(prod.min_selling_price)}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
+                            isOut
+                              ? "bg-danger-soft text-danger"
+                              : isLow
+                                ? "bg-brand-soft text-brand"
+                                : "bg-profit-soft text-profit"
+                          )}
+                        >
+                          {formatQty(prod.current_stock, prod.is_loose)}
+                          {prod.is_loose ? "L" : ""}
+                        </span>
+                        {inCart && (
+                          <span className="flex size-6 items-center justify-center rounded-full bg-brand font-mono text-[11px] font-bold text-white tabular-nums">
+                            {formatQty(inCart.quantity, prod.is_loose)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* RIGHT: Active Bill & Checkout Terminal */}
+        <aside className="flex flex-col rounded-xl border border-line bg-surface shadow-sm xl:sticky xl:top-5 xl:h-[calc(100vh-2.5rem)]">
+          {/* Bill Header */}
+          <div className="flex items-center justify-between border-b border-line px-4 py-3">
+            <div>
+              <h1 className="text-sm font-bold text-ink">Current Bill</h1>
+              <p className="text-[11px] text-ink-muted">
+                {cart.length} {cart.length === 1 ? "line" : "lines"} ·{" "}
+                {cashierName}
+              </p>
+            </div>
+            {cart.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setCart([])}
+                className="text-xs font-semibold text-danger hover:underline"
+              >
+                Clear Cart
+              </button>
+            )}
+          </div>
+
+          {/* Customer & Vehicle Plate Strip */}
+          <div className="border-b border-line bg-surface-subtle px-4 py-3">
+            <div className="grid grid-cols-1 gap-2">
+              <select
+                value={selectedCustomerId}
+                onChange={(e) => handleSelectCustomer(e.target.value)}
+                aria-label="Select existing customer"
+                className="h-9 w-full rounded-lg border border-line bg-white px-2.5 text-xs font-medium text-ink"
+              >
+                <option value="">Walk-in Customer (or select saved)</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                    {c.vehicle_no ? ` — ${c.vehicle_no}` : ""}
+                  </option>
+                ))}
+              </select>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="relative">
+                  <User className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
+                  <input
+                    type="text"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="Customer name"
+                    className="h-9 w-full rounded-lg border border-line bg-white pr-2 pl-8 text-xs text-ink placeholder:text-ink-muted"
+                  />
+                </div>
+                <div className="relative">
+                  <Car className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted" />
+                  <input
+                    type="text"
+                    value={vehicleNo}
+                    onChange={(e) => setVehicleNo(e.target.value.toUpperCase())}
+                    placeholder="Vehicle e.g. WP CAB-1234"
+                    className="h-9 w-full rounded-lg border border-line bg-white pr-2 pl-8 font-mono text-xs uppercase text-ink placeholder:font-sans placeholder:normal-case placeholder:text-ink-muted"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Cart Items Scroll Area */}
+          <div className="flex-1 overflow-y-auto px-4 py-3">
+            {cart.length === 0 ? (
+              <div className="flex h-full min-h-[180px] flex-col items-center justify-center text-center">
+                <div className="flex size-11 items-center justify-center rounded-full bg-canvas text-ink-muted">
+                  <ShoppingBag className="size-5" />
+                </div>
+                <p className="mt-2.5 text-xs font-semibold text-ink">
+                  Tap any lubricant to start a bill
+                </p>
+                <p className="mt-0.5 text-[11px] text-ink-muted">
+                  Loose oils support 0.5L, 1.5L, and custom decimal pours.
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2.5">
+                {cart.map((line) => {
+                  const lineTotal = Math.max(
+                    0,
+                    line.quantity * line.unitPrice - line.discount
+                  );
+                  const belowFloor =
+                    line.product.min_selling_price !== null &&
+                    line.unitPrice < line.product.min_selling_price;
+                  const exceedsStock = line.quantity > line.product.current_stock;
+
+                  return (
+                    <div
+                      key={line.product.id}
+                      className="rounded-lg border border-line bg-surface-subtle p-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-ink">
+                            {line.product.name}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] text-ink-muted">
+                            <span>{line.product.sku}</span>
+                            <span>·</span>
+                            <span>{line.product.pack_size}</span>
+                            {line.product.min_selling_price && (
+                              <span className="text-brand">
+                                · Min Rs.{line.product.min_selling_price}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeLine(line.product.id)}
+                          className="rounded p-1 text-ink-muted hover:bg-danger-soft hover:text-danger"
+                          aria-label={`Remove ${line.product.name}`}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </div>
+
+                      {/* Loose oil quick liter chips */}
+                      {line.product.is_loose && (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {LOOSE_PRESETS.map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() =>
+                                updateLineQty(line.product.id, preset)
+                              }
+                              className={cn(
+                                "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                                line.quantity === preset
+                                  ? "bg-brand text-white"
+                                  : "border border-line bg-white text-ink-secondary hover:border-brand"
+                              )}
+                            >
+                              {preset}L
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="mt-2.5 flex items-center justify-between gap-2">
+                        {/* Qty Controls */}
+                        <div className="flex items-center rounded-md border border-line bg-white">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateLineQty(
+                                line.product.id,
+                                line.quantity - (line.product.is_loose ? 0.5 : 1)
+                              )
+                            }
+                            className="flex size-7 items-center justify-center text-ink-secondary hover:bg-canvas"
+                            aria-label="Decrease quantity"
+                          >
+                            <Minus className="size-3" />
+                          </button>
+                          <input
+                            type="number"
+                            step={line.product.is_loose ? "0.25" : "1"}
+                            min="0.1"
+                            value={line.quantity}
+                            onChange={(e) =>
+                              updateLineQty(
+                                line.product.id,
+                                parseFloat(e.target.value) || 0
+                              )
+                            }
+                            aria-label="Quantity"
+                            className="w-12 border-x border-line text-center font-mono text-xs font-bold tabular-nums focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateLineQty(
+                                line.product.id,
+                                line.quantity + (line.product.is_loose ? 0.5 : 1)
+                              )
+                            }
+                            className="flex size-7 items-center justify-center text-ink-secondary hover:bg-canvas"
+                            aria-label="Increase quantity"
+                          >
+                            <Plus className="size-3" />
+                          </button>
+                        </div>
+
+                        {/* Editable Rate */}
+                        <div className="flex items-center gap-1">
+                          <span className="text-[10px] text-ink-muted">@</span>
+                          <input
+                            type="number"
+                            value={line.unitPrice}
+                            onChange={(e) =>
+                              updateLinePrice(
+                                line.product.id,
+                                parseFloat(e.target.value) || 0
+                              )
+                            }
+                            aria-label="Unit selling price"
+                            className="h-7 w-20 rounded border border-line bg-white px-1.5 text-right font-mono text-xs tabular-nums"
+                          />
+                        </div>
+
+                        {/* Line Total */}
+                        <div className="text-right font-mono text-xs font-extrabold text-ink tabular-nums">
+                          {formatLKR(lineTotal)}
+                        </div>
+                      </div>
+
+                      {/* Optional Line Discount + Alerts */}
+                      <div className="mt-1.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <label className="text-[10px] text-ink-muted">
+                            Disc Rs.
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={line.discount || ""}
+                            placeholder="0"
+                            onChange={(e) =>
+                              updateLineDiscount(
+                                line.product.id,
+                                parseFloat(e.target.value) || 0
+                              )
+                            }
+                            className="h-6 w-16 rounded border border-line bg-white px-1.5 text-right font-mono text-[11px] tabular-nums"
+                          />
+                        </div>
+                        <div className="flex items-center gap-2 text-[10px]">
+                          {belowFloor && (
+                            <span className="inline-flex items-center gap-0.5 font-semibold text-danger">
+                              <AlertTriangle className="size-3" />
+                              Below floor
+                            </span>
+                          )}
+                          {exceedsStock && (
+                            <span className="inline-flex items-center gap-0.5 font-semibold text-brand">
+                              Low stock ({formatQty(line.product.current_stock, line.product.is_loose)})
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Payment & Totals Footer */}
+          <div className="border-t border-line bg-surface-subtle p-4">
+            {/* Payment Method Selector */}
+            <div className="grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  { id: "cash", label: "Cash", icon: Banknote },
+                  { id: "card", label: "Card", icon: CreditCard },
+                  { id: "bank_transfer", label: "Bank/QR", icon: Landmark },
+                  { id: "credit", label: "Credit", icon: Wallet },
+                ] as const
+              ).map((m) => {
+                const Icon = m.icon;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setPaymentMethod(m.id)}
+                    className={cn(
+                      "flex flex-col items-center justify-center gap-1 rounded-lg border py-2 text-[11px] font-semibold",
+                      paymentMethod === m.id
+                        ? "border-[#141416] bg-[#141416] text-white"
+                        : "border-line bg-white text-ink-secondary hover:text-ink"
+                    )}
+                  >
+                    <Icon className="size-3.5" />
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Bill Discount & Cash Tendered */}
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-ink-secondary">
+                  Bill Discount (Rs.)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={billDiscount}
+                  onChange={(e) => setBillDiscount(e.target.value)}
+                  className="mt-1 h-9 w-full rounded-lg border border-line bg-white px-2.5 text-right font-mono text-xs font-semibold tabular-nums"
+                />
+              </div>
+
+              {paymentMethod === "cash" ? (
+                <div>
+                  <label className="block text-[11px] font-medium text-ink-secondary">
+                    Cash Tendered (Rs.)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={amountTendered}
+                    onChange={(e) => setAmountTendered(e.target.value)}
+                    placeholder={
+                      totals.grandTotal > 0 ? String(totals.grandTotal) : "0"
+                    }
+                    className="mt-1 h-9 w-full rounded-lg border border-line bg-white px-2.5 text-right font-mono text-xs font-semibold tabular-nums"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] font-medium text-ink-secondary">
+                    Cashier
+                  </label>
+                  <input
+                    type="text"
+                    value={cashierName}
+                    onChange={(e) => setCashierName(e.target.value)}
+                    className="mt-1 h-9 w-full rounded-lg border border-line bg-white px-2.5 text-xs"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Quick Cash Denominations (LKR) */}
+            {paymentMethod === "cash" && totals.grandTotal > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  onClick={() => setAmountTendered(String(totals.grandTotal))}
+                  className="rounded border border-line bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold text-ink-secondary hover:border-brand hover:text-brand"
+                >
+                  Exact
+                </button>
+                {[1000, 2000, 5000, 10000, 20000].map((note) => (
+                  <button
+                    key={note}
+                    type="button"
+                    onClick={() => setAmountTendered(String(note))}
+                    className="rounded border border-line bg-white px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-secondary hover:border-brand hover:text-brand"
+                  >
+                    {note.toLocaleString()}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Totals Summary */}
+            <div className="mt-3 flex flex-col gap-1 border-t border-line pt-2.5 text-xs tabular-nums">
+              <div className="flex justify-between text-ink-secondary">
+                <span>Subtotal</span>
+                <span className="font-mono">{formatLKR(totals.subtotal)}</span>
+              </div>
+              {totals.orderDisc > 0 && (
+                <div className="flex justify-between text-danger">
+                  <span>Discount</span>
+                  <span className="font-mono">
+                    - {formatLKR(totals.orderDisc)}
+                  </span>
+                </div>
+              )}
+              {totals.taxAmount > 0 && (
+                <div className="flex justify-between text-ink-secondary">
+                  <span>Tax ({settings?.tax_rate}%)</span>
+                  <span className="font-mono">
+                    {formatLKR(totals.taxAmount)}
+                  </span>
+                </div>
+              )}
+              <div className="mt-1 flex items-baseline justify-between border-t border-line pt-2">
+                <span className="text-sm font-bold text-ink">Grand Total</span>
+                <span className="font-mono text-xl font-extrabold text-ink">
+                  {formatLKR(totals.grandTotal)}
+                </span>
+              </div>
+              {paymentMethod === "cash" && totals.changeDue > 0 && (
+                <div className="flex justify-between font-semibold text-profit">
+                  <span>Change Due</span>
+                  <span className="font-mono">
+                    {formatLKR(totals.changeDue)}
+                  </span>
+                </div>
+              )}
+              {cart.length > 0 && (
+                <div className="flex justify-between text-[11px] text-ink-muted">
+                  <span>Est. Gross Profit</span>
+                  <span className="font-mono font-semibold text-profit">
+                    {formatLKR(totals.grossProfit)}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={cart.length === 0 || submitting}
+              onClick={handleCheckout}
+              className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand text-sm font-bold text-white shadow-sm hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Printer className="size-4" />
+              {submitting
+                ? "Processing Sale..."
+                : "Complete Sale & Print Invoice"}
+            </button>
+          </div>
+        </aside>
+      </div>
+
+      {/* Printable Invoice Modal immediately after checkout */}
+      {completedSale && settings && (
+        <InvoicePrintModal
+          sale={completedSale}
+          settings={settings}
+          onClose={() => setCompletedSale(null)}
+        />
+      )}
+    </>
+  );
+}

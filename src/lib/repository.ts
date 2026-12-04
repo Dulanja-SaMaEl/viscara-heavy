@@ -1,0 +1,1194 @@
+import crypto from "node:crypto";
+import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { readLocalDb, writeLocalDb } from "@/lib/local-store";
+import { calcGrossMarginPct, todayISO } from "@/lib/format";
+import type {
+  CreatePurchaseInput,
+  CreateSaleInput,
+  Customer,
+  Expense,
+  MovementType,
+  Product,
+  Purchase,
+  ReportsSummary,
+  Sale,
+  ShopSettings,
+  StockMovement,
+  Supplier,
+} from "@/types/pos";
+
+export function getStorageMode(): "supabase" | "local" {
+  return isSupabaseConfigured() ? "supabase" : "local";
+}
+
+// ============================================================================
+// SETTINGS
+// ============================================================================
+export async function getSettings(): Promise<ShopSettings> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("shop_settings")
+      .select("*")
+      .eq("id", 1)
+      .single();
+    if (error) throw new Error(error.message);
+    return {
+      ...data,
+      tax_rate: Number(data.tax_rate ?? 0),
+      default_reorder_level: Number(data.default_reorder_level ?? 3),
+    };
+  }
+  return readLocalDb().settings;
+}
+
+export async function updateSettings(
+  patch: Partial<ShopSettings>
+): Promise<ShopSettings> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { id: _ignore, updated_at: _u, ...clean } = patch;
+    const { data, error } = await sb
+      .from("shop_settings")
+      .update(clean)
+      .eq("id", 1)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return data as ShopSettings;
+  }
+  const db = readLocalDb();
+  db.settings = {
+    ...db.settings,
+    ...patch,
+    id: 1,
+    updated_at: new Date().toISOString(),
+  };
+  writeLocalDb(db);
+  return db.settings;
+}
+
+// ============================================================================
+// PRODUCTS
+// ============================================================================
+function normalizeProduct(row: Record<string, unknown>): Product {
+  return {
+    id: String(row.id),
+    sku: String(row.sku),
+    legacy_code: row.legacy_code ? String(row.legacy_code) : null,
+    barcode: row.barcode ? String(row.barcode) : null,
+    name: String(row.name),
+    brand: String(row.brand || "Generic"),
+    category: String(row.category),
+    subcategory: String(row.subcategory || ""),
+    viscosity_grade: row.viscosity_grade ? String(row.viscosity_grade) : null,
+    pack_size: String(row.pack_size || "1L"),
+    unit: String(row.unit || "bottle"),
+    is_loose: Boolean(row.is_loose),
+    purchase_price: Number(row.purchase_price ?? 0),
+    selling_price: Number(row.selling_price ?? 0),
+    min_selling_price:
+      row.min_selling_price !== null && row.min_selling_price !== undefined
+        ? Number(row.min_selling_price)
+        : null,
+    current_stock: Number(row.current_stock ?? 0),
+    reorder_level: Number(row.reorder_level ?? 3),
+    pricing_status:
+      row.pricing_status === "pending_pricing" ? "pending_pricing" : "active",
+    remarks: row.remarks ? String(row.remarks) : null,
+    source_sheet: row.source_sheet ? String(row.source_sheet) : null,
+    is_active: row.is_active !== false,
+    created_at: String(row.created_at || new Date().toISOString()),
+    updated_at: String(row.updated_at || new Date().toISOString()),
+  };
+}
+
+export async function listProducts(includeInactive = false): Promise<Product[]> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    let q = sb.from("products").select("*").order("sku", { ascending: true });
+    if (!includeInactive) q = q.eq("is_active", true);
+    const { data, error } = await q;
+    if (error) throw new Error(error.message);
+    return (data || []).map((r) => normalizeProduct(r));
+  }
+  const db = readLocalDb();
+  return db.products
+    .filter((p) => (includeInactive ? true : p.is_active))
+    .sort((a, b) => a.sku.localeCompare(b.sku));
+}
+
+export async function createProduct(
+  input: Omit<Product, "id" | "created_at" | "updated_at">
+): Promise<Product> {
+  const pricingStatus =
+    input.selling_price && input.selling_price > 0
+      ? "active"
+      : "pending_pricing";
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("products")
+      .insert({ ...input, pricing_status: pricingStatus })
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return normalizeProduct(data);
+  }
+
+  const db = readLocalDb();
+  if (db.products.some((p) => p.sku.toLowerCase() === input.sku.toLowerCase())) {
+    throw new Error(`SKU ${input.sku} already exists`);
+  }
+  const now = new Date().toISOString();
+  const created: Product = {
+    ...input,
+    id: crypto.randomUUID(),
+    pricing_status: pricingStatus,
+    created_at: now,
+    updated_at: now,
+  };
+  db.products.push(created);
+  if (created.current_stock > 0) {
+    db.stock_movements.unshift({
+      id: crypto.randomUUID(),
+      product_id: created.id,
+      sku: created.sku,
+      product_name: created.name,
+      movement_type: "opening_stock",
+      quantity_delta: created.current_stock,
+      stock_before: 0,
+      stock_after: created.current_stock,
+      unit_cost: created.purchase_price,
+      reference_type: "opening",
+      reference_id: created.sku,
+      notes: "Opening stock on product creation",
+      created_at: now,
+    });
+  }
+  writeLocalDb(db);
+  return created;
+}
+
+export async function updateProduct(
+  id: string,
+  patch: Partial<Product>
+): Promise<Product> {
+  const nextPatch = { ...patch };
+  if (nextPatch.selling_price !== undefined) {
+    nextPatch.pricing_status =
+      Number(nextPatch.selling_price) > 0 ? "active" : "pending_pricing";
+  }
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { id: _i, created_at: _c, updated_at: _u, ...clean } = nextPatch;
+    const { data, error } = await sb
+      .from("products")
+      .update(clean)
+      .eq("id", id)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return normalizeProduct(data);
+  }
+
+  const db = readLocalDb();
+  const idx = db.products.findIndex((p) => p.id === id);
+  if (idx === -1) throw new Error("Product not found");
+  db.products[idx] = {
+    ...db.products[idx],
+    ...nextPatch,
+    id,
+    updated_at: new Date().toISOString(),
+  };
+  writeLocalDb(db);
+  return db.products[idx];
+}
+
+export async function deleteProduct(id: string): Promise<void> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { error } = await sb
+      .from("products")
+      .update({ is_active: false })
+      .eq("id", id);
+    if (error) throw new Error(error.message);
+    return;
+  }
+  const db = readLocalDb();
+  const idx = db.products.findIndex((p) => p.id === id);
+  if (idx !== -1) {
+    db.products[idx].is_active = false;
+    writeLocalDb(db);
+  }
+}
+
+export async function adjustStock(
+  productId: string,
+  delta: number,
+  movementType: MovementType,
+  notes = ""
+): Promise<{ stock_before: number; stock_after: number }> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb.rpc("adjust_stock_transaction", {
+      p_product_id: productId,
+      p_delta: delta,
+      p_movement_type: movementType,
+      p_notes: notes,
+    });
+    if (error) throw new Error(error.message);
+    return {
+      stock_before: Number(data.stock_before),
+      stock_after: Number(data.stock_after),
+    };
+  }
+
+  const db = readLocalDb();
+  const prod = db.products.find((p) => p.id === productId);
+  if (!prod) throw new Error("Product not found");
+  const before = prod.current_stock;
+  const after = Number((before + delta).toFixed(3));
+  prod.current_stock = after;
+  prod.updated_at = new Date().toISOString();
+
+  db.stock_movements.unshift({
+    id: crypto.randomUUID(),
+    product_id: prod.id,
+    sku: prod.sku,
+    product_name: prod.name,
+    movement_type: movementType,
+    quantity_delta: delta,
+    stock_before: before,
+    stock_after: after,
+    unit_cost: prod.purchase_price,
+    reference_type: "adjustment",
+    reference_id: prod.sku,
+    notes: notes || "Manual stock adjustment",
+    created_at: new Date().toISOString(),
+  });
+  writeLocalDb(db);
+  return { stock_before: before, stock_after: after };
+}
+
+// ============================================================================
+// SALES & INVOICES
+// ============================================================================
+function normalizeSale(row: Record<string, unknown>): Sale {
+  const items = Array.isArray(row.sale_items)
+    ? row.sale_items
+    : Array.isArray(row.items)
+      ? row.items
+      : [];
+  return {
+    id: String(row.id),
+    invoice_number: String(row.invoice_number),
+    customer_id: row.customer_id ? String(row.customer_id) : null,
+    customer_name: String(row.customer_name || "Walk-in Customer"),
+    customer_phone: row.customer_phone ? String(row.customer_phone) : null,
+    vehicle_no: row.vehicle_no ? String(row.vehicle_no) : null,
+    subtotal: Number(row.subtotal ?? 0),
+    discount_amount: Number(row.discount_amount ?? 0),
+    tax_amount: Number(row.tax_amount ?? 0),
+    total_amount: Number(row.total_amount ?? 0),
+    total_cost: Number(row.total_cost ?? 0),
+    gross_profit: Number(row.gross_profit ?? 0),
+    payment_method: (row.payment_method as Sale["payment_method"]) || "cash",
+    amount_tendered: Number(row.amount_tendered ?? 0),
+    change_due: Number(row.change_due ?? 0),
+    status: (row.status as Sale["status"]) || "completed",
+    cashier_name: String(row.cashier_name || "Counter 1"),
+    notes: row.notes ? String(row.notes) : null,
+    sold_at: String(row.sold_at || row.created_at),
+    created_at: String(row.created_at || row.sold_at),
+    items: items.map((it: Record<string, unknown>) => ({
+      id: String(it.id),
+      sale_id: String(it.sale_id),
+      product_id: it.product_id ? String(it.product_id) : null,
+      sku: String(it.sku),
+      product_name: String(it.product_name),
+      brand: String(it.brand || "Generic"),
+      category: String(it.category || ""),
+      pack_size: String(it.pack_size || ""),
+      viscosity_grade: it.viscosity_grade ? String(it.viscosity_grade) : null,
+      is_loose: Boolean(it.is_loose),
+      quantity: Number(it.quantity ?? 0),
+      unit_cost: Number(it.unit_cost ?? 0),
+      unit_price: Number(it.unit_price ?? 0),
+      discount_amount: Number(it.discount_amount ?? 0),
+      line_total: Number(it.line_total ?? 0),
+      line_profit: Number(it.line_profit ?? 0),
+    })),
+  };
+}
+
+export async function listSales(from?: string, to?: string): Promise<Sale[]> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    let q = sb
+      .from("sales")
+      .select("*, sale_items(*)")
+      .order("sold_at", { ascending: false })
+      .limit(500);
+    if (from) q = q.gte("sold_at", `${from}T00:00:00.000Z`);
+    if (to) q = q.lte("sold_at", `${to}T23:59:59.999Z`);
+    const { data, error } = await q;
+    if (error) throw new Error(error.message);
+    return (data || []).map((r) => normalizeSale(r));
+  }
+
+  const db = readLocalDb();
+  return db.sales
+    .filter((s) => {
+      const d = s.sold_at.slice(0, 10);
+      if (from && d < from) return false;
+      if (to && d > to) return false;
+      return true;
+    })
+    .sort((a, b) => b.sold_at.localeCompare(a.sold_at));
+}
+
+export async function getSaleById(id: string): Promise<Sale | null> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("sales")
+      .select("*, sale_items(*)")
+      .eq("id", id)
+      .single();
+    if (error) return null;
+    return normalizeSale(data);
+  }
+  const db = readLocalDb();
+  return db.sales.find((s) => s.id === id) || null;
+}
+
+export async function createSale(input: CreateSaleInput): Promise<Sale> {
+  if (!input.items || input.items.length === 0) {
+    throw new Error("Cart cannot be empty");
+  }
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb.rpc("create_sale_transaction", {
+      payload: input,
+    });
+    if (error) throw new Error(error.message);
+    const full = await getSaleById(data.id);
+    if (!full) throw new Error("Sale created but could not be loaded");
+    return full;
+  }
+
+  const db = readLocalDb();
+  const now = new Date();
+  const iso = now.toISOString();
+  const prefix = db.settings.invoice_prefix || "VIS";
+  const invoiceNumber = `${prefix}-${now.getFullYear()}-${String(db.invoice_seq++).padStart(4, "0")}`;
+  const saleId = crypto.randomUUID();
+
+  let subtotal = 0;
+  let totalCost = 0;
+  const saleItems: NonNullable<Sale["items"]> = [];
+
+  for (const line of input.items) {
+    const prod = db.products.find((p) => p.id === line.product_id);
+    if (!prod) throw new Error(`Product not found: ${line.product_id}`);
+    const qty = Number(line.quantity);
+    if (qty <= 0) throw new Error("Invalid quantity");
+    const unitPrice = Number(line.unit_price);
+    const lineDisc = Number(line.discount_amount || 0);
+    const lineTotal = Math.max(0, Number((qty * unitPrice - lineDisc).toFixed(2)));
+    const lineCost = Number((qty * prod.purchase_price).toFixed(2));
+    const lineProfit = Number((lineTotal - lineCost).toFixed(2));
+
+    subtotal += lineTotal;
+    totalCost += lineCost;
+
+    const before = prod.current_stock;
+    const after = Number((before - qty).toFixed(3));
+    prod.current_stock = after;
+    prod.updated_at = iso;
+
+    saleItems.push({
+      id: crypto.randomUUID(),
+      sale_id: saleId,
+      product_id: prod.id,
+      sku: prod.sku,
+      product_name: prod.name,
+      brand: prod.brand,
+      category: prod.category,
+      pack_size: prod.pack_size,
+      viscosity_grade: prod.viscosity_grade,
+      is_loose: prod.is_loose,
+      quantity: qty,
+      unit_cost: prod.purchase_price,
+      unit_price: unitPrice,
+      discount_amount: lineDisc,
+      line_total: lineTotal,
+      line_profit: lineProfit,
+    });
+
+    db.stock_movements.unshift({
+      id: crypto.randomUUID(),
+      product_id: prod.id,
+      sku: prod.sku,
+      product_name: prod.name,
+      movement_type: "sale",
+      quantity_delta: -qty,
+      stock_before: before,
+      stock_after: after,
+      unit_cost: prod.purchase_price,
+      reference_type: "sale",
+      reference_id: invoiceNumber,
+      notes: `POS Sale ${invoiceNumber}`,
+      created_at: iso,
+    });
+  }
+
+  const orderDiscount = Number(input.discount_amount || 0);
+  const netPreTax = Math.max(0, subtotal - orderDiscount);
+  const taxAmount =
+    db.settings.tax_enabled && db.settings.tax_rate > 0
+      ? Number((netPreTax * (db.settings.tax_rate / 100)).toFixed(2))
+      : 0;
+  const totalAmount = Number((netPreTax + taxAmount).toFixed(2));
+  const grossProfit = Number((netPreTax - totalCost).toFixed(2));
+  const tendered =
+    input.payment_method === "cash"
+      ? Number(input.amount_tendered || totalAmount)
+      : totalAmount;
+  const changeDue =
+    input.payment_method === "cash"
+      ? Math.max(0, Number((tendered - totalAmount).toFixed(2)))
+      : 0;
+
+  const sale: Sale = {
+    id: saleId,
+    invoice_number: invoiceNumber,
+    customer_id: input.customer_id || null,
+    customer_name: input.customer_name?.trim() || "Walk-in Customer",
+    customer_phone: input.customer_phone?.trim() || null,
+    vehicle_no: input.vehicle_no?.trim().toUpperCase() || null,
+    subtotal: Number(subtotal.toFixed(2)),
+    discount_amount: orderDiscount,
+    tax_amount: taxAmount,
+    total_amount: totalAmount,
+    total_cost: Number(totalCost.toFixed(2)),
+    gross_profit: grossProfit,
+    payment_method: input.payment_method,
+    amount_tendered: tendered,
+    change_due: changeDue,
+    status: "completed",
+    cashier_name: input.cashier_name?.trim() || "Counter 1",
+    notes: input.notes?.trim() || null,
+    sold_at: iso,
+    created_at: iso,
+    items: saleItems,
+  };
+
+  if (input.payment_method === "credit" && input.customer_id) {
+    const cust = db.customers.find((c) => c.id === input.customer_id);
+    if (cust) {
+      cust.credit_balance = Number((cust.credit_balance + totalAmount).toFixed(2));
+      cust.updated_at = iso;
+    }
+  }
+
+  db.sales.unshift(sale);
+  writeLocalDb(db);
+  return sale;
+}
+
+export async function voidSale(id: string, reason = "Voided at counter"): Promise<Sale> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { error } = await sb.rpc("void_sale_transaction", {
+      p_sale_id: id,
+      p_reason: reason,
+    });
+    if (error) throw new Error(error.message);
+    const updated = await getSaleById(id);
+    if (!updated) throw new Error("Sale not found");
+    return updated;
+  }
+
+  const db = readLocalDb();
+  const sale = db.sales.find((s) => s.id === id);
+  if (!sale) throw new Error("Sale not found");
+  if (sale.status !== "completed") throw new Error("Sale is already voided");
+
+  const now = new Date().toISOString();
+  for (const item of sale.items || []) {
+    if (!item.product_id) continue;
+    const prod = db.products.find((p) => p.id === item.product_id);
+    if (!prod) continue;
+    const before = prod.current_stock;
+    const after = Number((before + item.quantity).toFixed(3));
+    prod.current_stock = after;
+    prod.updated_at = now;
+    db.stock_movements.unshift({
+      id: crypto.randomUUID(),
+      product_id: prod.id,
+      sku: prod.sku,
+      product_name: prod.name,
+      movement_type: "sale_void",
+      quantity_delta: item.quantity,
+      stock_before: before,
+      stock_after: after,
+      unit_cost: item.unit_cost,
+      reference_type: "sale_void",
+      reference_id: sale.invoice_number,
+      notes: reason,
+      created_at: now,
+    });
+  }
+
+  sale.status = "voided";
+  sale.notes = [sale.notes, `VOIDED: ${reason}`].filter(Boolean).join(" | ");
+  if (sale.payment_method === "credit" && sale.customer_id) {
+    const cust = db.customers.find((c) => c.id === sale.customer_id);
+    if (cust) {
+      cust.credit_balance = Math.max(
+        0,
+        Number((cust.credit_balance - sale.total_amount).toFixed(2))
+      );
+    }
+  }
+  writeLocalDb(db);
+  return sale;
+}
+
+// ============================================================================
+// PURCHASES / GRN
+// ============================================================================
+export async function listPurchases(): Promise<Purchase[]> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("purchases")
+      .select("*, purchase_items(*)")
+      .order("purchased_at", { ascending: false })
+      .limit(200);
+    if (error) throw new Error(error.message);
+    return (data || []).map((row) => ({
+      ...row,
+      total_amount: Number(row.total_amount ?? 0),
+      items: (row.purchase_items || []).map((it: Record<string, unknown>) => ({
+        ...it,
+        quantity: Number(it.quantity ?? 0),
+        unit_cost: Number(it.unit_cost ?? 0),
+        line_total: Number(it.line_total ?? 0),
+        updated_selling_price: it.updated_selling_price
+          ? Number(it.updated_selling_price)
+          : null,
+      })),
+    })) as Purchase[];
+  }
+  return readLocalDb().purchases.sort((a, b) =>
+    b.purchased_at.localeCompare(a.purchased_at)
+  );
+}
+
+export async function createPurchase(input: CreatePurchaseInput): Promise<Purchase> {
+  if (!input.items || input.items.length === 0) {
+    throw new Error("Purchase must contain at least one item");
+  }
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb.rpc("create_purchase_transaction", {
+      payload: input,
+    });
+    if (error) throw new Error(error.message);
+    const { data: full, error: loadErr } = await sb
+      .from("purchases")
+      .select("*, purchase_items(*)")
+      .eq("id", data.id)
+      .single();
+    if (loadErr) throw new Error(loadErr.message);
+    return {
+      ...full,
+      total_amount: Number(full.total_amount ?? 0),
+      items: full.purchase_items || [],
+    } as Purchase;
+  }
+
+  const db = readLocalDb();
+  const now = new Date();
+  const iso = now.toISOString();
+  const grnNo = `GRN-${now.getFullYear()}-${String(db.grn_seq++).padStart(4, "0")}`;
+  const purchaseId = crypto.randomUUID();
+  let total = 0;
+  const items: NonNullable<Purchase["items"]> = [];
+
+  for (const line of input.items) {
+    const prod = db.products.find((p) => p.id === line.product_id);
+    if (!prod) throw new Error(`Product not found: ${line.product_id}`);
+    const qty = Number(line.quantity);
+    const cost = Number(line.unit_cost);
+    const lineTotal = Number((qty * cost).toFixed(2));
+    total += lineTotal;
+
+    const before = prod.current_stock;
+    const after = Number((before + qty).toFixed(3));
+    prod.current_stock = after;
+    if (cost > 0) prod.purchase_price = cost;
+    if (line.updated_selling_price && line.updated_selling_price > 0) {
+      prod.selling_price = Number(line.updated_selling_price);
+      prod.pricing_status = "active";
+    }
+    prod.updated_at = iso;
+
+    items.push({
+      id: crypto.randomUUID(),
+      purchase_id: purchaseId,
+      product_id: prod.id,
+      sku: prod.sku,
+      product_name: prod.name,
+      quantity: qty,
+      unit_cost: cost,
+      line_total: lineTotal,
+      updated_selling_price: line.updated_selling_price ?? null,
+    });
+
+    db.stock_movements.unshift({
+      id: crypto.randomUUID(),
+      product_id: prod.id,
+      sku: prod.sku,
+      product_name: prod.name,
+      movement_type: "purchase",
+      quantity_delta: qty,
+      stock_before: before,
+      stock_after: after,
+      unit_cost: cost,
+      reference_type: "purchase",
+      reference_id: grnNo,
+      notes: `GRN ${grnNo} (${input.supplier_name})`,
+      created_at: iso,
+    });
+  }
+
+  const created: Purchase = {
+    id: purchaseId,
+    grn_number: grnNo,
+    supplier_id: input.supplier_id || null,
+    supplier_name: input.supplier_name || "Direct Supplier",
+    reference_no: input.reference_no || null,
+    total_amount: Number(total.toFixed(2)),
+    payment_status: input.payment_status || "paid",
+    notes: input.notes || null,
+    purchased_at: iso,
+    created_at: iso,
+    items,
+  };
+
+  db.purchases.unshift(created);
+  writeLocalDb(db);
+  return created;
+}
+
+// ============================================================================
+// CUSTOMERS, SUPPLIERS, EXPENSES, MOVEMENTS
+// ============================================================================
+export async function listCustomers(): Promise<Customer[]> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("customers")
+      .select("*")
+      .order("name", { ascending: true });
+    if (error) throw new Error(error.message);
+    return (data || []).map((c) => ({
+      ...c,
+      credit_balance: Number(c.credit_balance ?? 0),
+    }));
+  }
+  return readLocalDb().customers.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function createCustomer(
+  input: Omit<Customer, "id" | "created_at" | "updated_at">
+): Promise<Customer> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("customers")
+      .insert(input)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return { ...data, credit_balance: Number(data.credit_balance ?? 0) };
+  }
+  const db = readLocalDb();
+  const now = new Date().toISOString();
+  const created: Customer = {
+    ...input,
+    id: crypto.randomUUID(),
+    created_at: now,
+    updated_at: now,
+  };
+  db.customers.push(created);
+  writeLocalDb(db);
+  return created;
+}
+
+export async function updateCustomer(
+  id: string,
+  patch: Partial<Customer>
+): Promise<Customer> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { id: _i, created_at: _c, updated_at: _u, ...clean } = patch;
+    const { data, error } = await sb
+      .from("customers")
+      .update(clean)
+      .eq("id", id)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return { ...data, credit_balance: Number(data.credit_balance ?? 0) };
+  }
+  const db = readLocalDb();
+  const idx = db.customers.findIndex((c) => c.id === id);
+  if (idx === -1) throw new Error("Customer not found");
+  db.customers[idx] = {
+    ...db.customers[idx],
+    ...patch,
+    id,
+    updated_at: new Date().toISOString(),
+  };
+  writeLocalDb(db);
+  return db.customers[idx];
+}
+
+export async function listSuppliers(): Promise<Supplier[]> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("suppliers")
+      .select("*")
+      .order("name", { ascending: true });
+    if (error) throw new Error(error.message);
+    return (data || []) as Supplier[];
+  }
+  return readLocalDb().suppliers.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function createSupplier(
+  input: Omit<Supplier, "id" | "created_at">
+): Promise<Supplier> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("suppliers")
+      .insert(input)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return data as Supplier;
+  }
+  const db = readLocalDb();
+  const created: Supplier = {
+    ...input,
+    id: crypto.randomUUID(),
+    created_at: new Date().toISOString(),
+  };
+  db.suppliers.push(created);
+  writeLocalDb(db);
+  return created;
+}
+
+export async function listExpenses(from?: string, to?: string): Promise<Expense[]> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    let q = sb
+      .from("expenses")
+      .select("*")
+      .order("expense_date", { ascending: false });
+    if (from) q = q.gte("expense_date", from);
+    if (to) q = q.lte("expense_date", to);
+    const { data, error } = await q;
+    if (error) throw new Error(error.message);
+    return (data || []).map((e) => ({ ...e, amount: Number(e.amount ?? 0) }));
+  }
+  return readLocalDb().expenses.filter((e) => {
+    if (from && e.expense_date < from) return false;
+    if (to && e.expense_date > to) return false;
+    return true;
+  });
+}
+
+export async function createExpense(
+  input: Omit<Expense, "id" | "created_at">
+): Promise<Expense> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("expenses")
+      .insert(input)
+      .select("*")
+      .single();
+    if (error) throw new Error(error.message);
+    return { ...data, amount: Number(data.amount ?? 0) };
+  }
+  const db = readLocalDb();
+  const created: Expense = {
+    ...input,
+    id: crypto.randomUUID(),
+    created_at: new Date().toISOString(),
+  };
+  db.expenses.unshift(created);
+  writeLocalDb(db);
+  return created;
+}
+
+export async function deleteExpense(id: string): Promise<void> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { error } = await sb.from("expenses").delete().eq("id", id);
+    if (error) throw new Error(error.message);
+    return;
+  }
+  const db = readLocalDb();
+  db.expenses = db.expenses.filter((e) => e.id !== id);
+  writeLocalDb(db);
+}
+
+export async function listStockMovements(limit = 150): Promise<StockMovement[]> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const { data, error } = await sb
+      .from("stock_movements")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(limit);
+    if (error) throw new Error(error.message);
+    return (data || []).map((m) => ({
+      ...m,
+      quantity_delta: Number(m.quantity_delta ?? 0),
+      stock_before: Number(m.stock_before ?? 0),
+      stock_after: Number(m.stock_after ?? 0),
+      unit_cost: Number(m.unit_cost ?? 0),
+    }));
+  }
+  return readLocalDb().stock_movements.slice(0, limit);
+}
+
+// ============================================================================
+// COMPREHENSIVE REPORTS & ANALYTICS AGGREGATOR
+// ============================================================================
+export async function getReportsSummary(
+  dateFrom: string,
+  dateTo: string
+): Promise<ReportsSummary> {
+  const [sales, products, expenses] = await Promise.all([
+    listSales(dateFrom, dateTo),
+    listProducts(false),
+    listExpenses(dateFrom, dateTo),
+  ]);
+
+  const completed = sales.filter((s) => s.status === "completed");
+  const voided = sales.filter((s) => s.status !== "completed");
+
+  let totalRevenue = 0;
+  let totalCost = 0;
+  let grossProfit = 0;
+  let totalDiscounts = 0;
+  let totalTax = 0;
+  let unitsSold = 0;
+
+  const dailyMap = new Map<
+    string,
+    { date: string; revenue: number; cost: number; profit: number; invoices: number }
+  >();
+  const paymentMap = new Map<string, { method: string; count: number; amount: number }>();
+  const categoryMap = new Map<
+    string,
+    { category: string; revenue: number; cost: number; profit: number; units: number }
+  >();
+  const brandMap = new Map<
+    string,
+    { brand: string; revenue: number; profit: number; units: number }
+  >();
+  const productMap = new Map<
+    string,
+    {
+      sku: string;
+      product_name: string;
+      brand: string;
+      category: string;
+      units_sold: number;
+      revenue: number;
+      cost: number;
+      profit: number;
+    }
+  >();
+
+  for (const s of completed) {
+    totalRevenue += s.total_amount;
+    totalCost += s.total_cost;
+    grossProfit += s.gross_profit;
+    totalDiscounts +=
+      s.discount_amount +
+      (s.items || []).reduce((acc, it) => acc + it.discount_amount, 0);
+    totalTax += s.tax_amount;
+
+    const day = s.sold_at.slice(0, 10);
+    const dEntry = dailyMap.get(day) || {
+      date: day,
+      revenue: 0,
+      cost: 0,
+      profit: 0,
+      invoices: 0,
+    };
+    dEntry.revenue += s.total_amount;
+    dEntry.cost += s.total_cost;
+    dEntry.profit += s.gross_profit;
+    dEntry.invoices += 1;
+    dailyMap.set(day, dEntry);
+
+    const pEntry = paymentMap.get(s.payment_method) || {
+      method: s.payment_method,
+      count: 0,
+      amount: 0,
+    };
+    pEntry.count += 1;
+    pEntry.amount += s.total_amount;
+    paymentMap.set(s.payment_method, pEntry);
+
+    for (const item of s.items || []) {
+      unitsSold += item.quantity;
+      const lineCost = item.quantity * item.unit_cost;
+
+      const catKey = item.category || "Uncategorized";
+      const cEntry = categoryMap.get(catKey) || {
+        category: catKey,
+        revenue: 0,
+        cost: 0,
+        profit: 0,
+        units: 0,
+      };
+      cEntry.revenue += item.line_total;
+      cEntry.cost += lineCost;
+      cEntry.profit += item.line_profit;
+      cEntry.units += item.quantity;
+      categoryMap.set(catKey, cEntry);
+
+      const bKey = item.brand || "Generic";
+      const bEntry = brandMap.get(bKey) || {
+        brand: bKey,
+        revenue: 0,
+        profit: 0,
+        units: 0,
+      };
+      bEntry.revenue += item.line_total;
+      bEntry.profit += item.line_profit;
+      bEntry.units += item.quantity;
+      brandMap.set(bKey, bEntry);
+
+      const prEntry = productMap.get(item.sku) || {
+        sku: item.sku,
+        product_name: item.product_name,
+        brand: bKey,
+        category: catKey,
+        units_sold: 0,
+        revenue: 0,
+        cost: 0,
+        profit: 0,
+      };
+      prEntry.units_sold += item.quantity;
+      prEntry.revenue += item.line_total;
+      prEntry.cost += lineCost;
+      prEntry.profit += item.line_profit;
+      productMap.set(item.sku, prEntry);
+    }
+  }
+
+  const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
+  const netProfit = grossProfit - totalExpenses;
+
+  // Inventory Valuation
+  let activePriced = 0;
+  let pendingPricing = 0;
+  let totalUnitsOnHand = 0;
+  let totalCostVal = 0;
+  let totalRetailVal = 0;
+  let lowStockCount = 0;
+  let outOfStockCount = 0;
+
+  const invCatMap = new Map<
+    string,
+    {
+      category: string;
+      skus: number;
+      units: number;
+      cost_value: number;
+      retail_value: number;
+      low_stock: number;
+    }
+  >();
+
+  const lowStockItems: Product[] = [];
+  const pendingPricingItems: Product[] = [];
+
+  for (const p of products) {
+    if (p.pricing_status === "active") activePriced++;
+    else {
+      pendingPricing++;
+      pendingPricingItems.push(p);
+    }
+
+    const stock = Math.max(0, p.current_stock);
+    const costVal = stock * p.purchase_price;
+    const retailVal = stock * p.selling_price;
+    totalUnitsOnHand += stock;
+    totalCostVal += costVal;
+    totalRetailVal += retailVal;
+
+    const isLow = p.pricing_status === "active" && p.current_stock <= p.reorder_level;
+    if (p.pricing_status === "active" && p.current_stock <= 0) outOfStockCount++;
+    if (isLow) {
+      lowStockCount++;
+      lowStockItems.push(p);
+    }
+
+    const ic = invCatMap.get(p.category) || {
+      category: p.category,
+      skus: 0,
+      units: 0,
+      cost_value: 0,
+      retail_value: 0,
+      low_stock: 0,
+    };
+    ic.skus += 1;
+    ic.units += stock;
+    ic.cost_value += costVal;
+    ic.retail_value += retailVal;
+    if (isLow) ic.low_stock += 1;
+    invCatMap.set(p.category, ic);
+  }
+
+  // Z-Report for Today (or dateTo)
+  const zDate = dateTo || todayISO();
+  const zSalesAll = await listSales(zDate, zDate);
+  const zCompleted = zSalesAll.filter((s) => s.status === "completed");
+  const zVoided = zSalesAll.filter((s) => s.status !== "completed");
+  const zExpenses = await listExpenses(zDate, zDate);
+
+  const zCash = zCompleted
+    .filter((s) => s.payment_method === "cash")
+    .reduce((a, s) => a + s.total_amount, 0);
+  const zCard = zCompleted
+    .filter((s) => s.payment_method === "card")
+    .reduce((a, s) => a + s.total_amount, 0);
+  const zBank = zCompleted
+    .filter((s) => s.payment_method === "bank_transfer")
+    .reduce((a, s) => a + s.total_amount, 0);
+  const zCredit = zCompleted
+    .filter((s) => s.payment_method === "credit")
+    .reduce((a, s) => a + s.total_amount, 0);
+  const zExpCash = zExpenses
+    .filter((e) => e.payment_method === "cash")
+    .reduce((a, e) => a + e.amount, 0);
+  const zExpTotal = zExpenses.reduce((a, e) => a + e.amount, 0);
+
+  return {
+    storage_mode: getStorageMode(),
+    date_from: dateFrom,
+    date_to: dateTo,
+    kpis: {
+      total_revenue: Number(totalRevenue.toFixed(2)),
+      total_cost: Number(totalCost.toFixed(2)),
+      gross_profit: Number(grossProfit.toFixed(2)),
+      gross_margin_pct: Number(calcGrossMarginPct(totalRevenue, totalCost).toFixed(1)),
+      total_discounts: Number(totalDiscounts.toFixed(2)),
+      total_tax: Number(totalTax.toFixed(2)),
+      total_expenses: Number(totalExpenses.toFixed(2)),
+      net_profit: Number(netProfit.toFixed(2)),
+      invoice_count: completed.length,
+      voided_count: voided.length,
+      avg_ticket:
+        completed.length > 0
+          ? Number((totalRevenue / completed.length).toFixed(2))
+          : 0,
+      units_sold: Number(unitsSold.toFixed(2)),
+    },
+    daily_trend: Array.from(dailyMap.values()).sort((a, b) =>
+      a.date.localeCompare(b.date)
+    ),
+    payment_breakdown: Array.from(paymentMap.values()).sort(
+      (a, b) => b.amount - a.amount
+    ),
+    category_breakdown: Array.from(categoryMap.values())
+      .map((c) => ({
+        ...c,
+        margin_pct: Number(calcGrossMarginPct(c.revenue, c.cost).toFixed(1)),
+      }))
+      .sort((a, b) => b.revenue - a.revenue),
+    brand_breakdown: Array.from(brandMap.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 15),
+    top_products: Array.from(productMap.values())
+      .map((p) => ({
+        ...p,
+        margin_pct: Number(calcGrossMarginPct(p.revenue, p.cost).toFixed(1)),
+      }))
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 30),
+    inventory_valuation: {
+      total_skus: products.length,
+      active_priced_skus: activePriced,
+      pending_pricing_skus: pendingPricing,
+      total_units_on_hand: Number(totalUnitsOnHand.toFixed(2)),
+      total_cost_value: Number(totalCostVal.toFixed(2)),
+      total_retail_value: Number(totalRetailVal.toFixed(2)),
+      potential_profit: Number((totalRetailVal - totalCostVal).toFixed(2)),
+      low_stock_count: lowStockCount,
+      out_of_stock_count: outOfStockCount,
+      by_category: Array.from(invCatMap.values()).sort(
+        (a, b) => b.retail_value - a.retail_value
+      ),
+    },
+    low_stock_items: lowStockItems.sort(
+      (a, b) => a.current_stock - b.current_stock
+    ),
+    pending_pricing_items: pendingPricingItems,
+    z_report: {
+      date: zDate,
+      completed_invoices: zCompleted.length,
+      voided_invoices: zVoided.length,
+      gross_sales: Number(
+        zCompleted.reduce((a, s) => a + s.subtotal, 0).toFixed(2)
+      ),
+      discounts: Number(
+        zCompleted
+          .reduce(
+            (a, s) =>
+              a +
+              s.discount_amount +
+              (s.items || []).reduce((x, i) => x + i.discount_amount, 0),
+            0
+          )
+          .toFixed(2)
+      ),
+      tax: Number(zCompleted.reduce((a, s) => a + s.tax_amount, 0).toFixed(2)),
+      net_sales: Number(
+        zCompleted.reduce((a, s) => a + s.total_amount, 0).toFixed(2)
+      ),
+      cogs: Number(
+        zCompleted.reduce((a, s) => a + s.total_cost, 0).toFixed(2)
+      ),
+      gross_profit: Number(
+        zCompleted.reduce((a, s) => a + s.gross_profit, 0).toFixed(2)
+      ),
+      cash_sales: Number(zCash.toFixed(2)),
+      card_sales: Number(zCard.toFixed(2)),
+      bank_transfer_sales: Number(zBank.toFixed(2)),
+      credit_sales: Number(zCredit.toFixed(2)),
+      expenses_today: Number(zExpTotal.toFixed(2)),
+      expected_cash_in_drawer: Number((zCash - zExpCash).toFixed(2)),
+    },
+  };
+}

@@ -1,0 +1,171 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-jakarta), "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-jetbrains), "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-surface-subtle: var(--bg-surface-subtle);
+  --color-ink: var(--text-primary);
+  --color-ink-secondary: var(--text-secondary);
+  --color-ink-muted: var(--text-muted);
+  --color-line: var(--border-subtle);
+  --color-line-strong: var(--border-strong);
+  --color-brand: var(--accent-primary);
+  --color-brand-hover: var(--accent-primary-hover);
+  --color-brand-soft: var(--accent-primary-soft);
+  --color-profit: var(--accent-profit);
+  --color-profit-soft: var(--accent-profit-soft);
+  --color-danger: var(--accent-danger);
+  --color-danger-soft: var(--accent-danger-soft);
+}
+
+:root {
+  /* Precision Automotive Workshop — Warm Mineral Paper & Viscous Amber */
+  --bg-canvas: #f5f3ef;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #faf8f5;
+  --bg-sidebar: #141416;
+  --bg-sidebar-hover: #1f1f23;
+  --bg-sidebar-active: #27272c;
+
+  --text-primary: #141416;
+  --text-secondary: #52514d;
+  --text-muted: #7c7a74;
+
+  --border-subtle: #e6e2da;
+  --border-strong: #d4cfc5;
+
+  --accent-primary: #c26a08;
+  --accent-primary-hover: #a65805;
+  --accent-primary-soft: #fef3e2;
+
+  --accent-profit: #0f766e;
+  --accent-profit-soft: #e6f6f4;
+
+  --accent-danger: #c82333;
+  --accent-danger-soft: #fdecee;
+
+  --accent-info: #1d4ed8;
+  --accent-info-soft: #eff6ff;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactile button interaction discipline */
+button,
+[role="button"] {
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 70ms cubic-bezier(0.23, 1, 0.32, 1),
+    box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d4cfc5;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #b5afa3;
+}
+
+/* ================================================================
+   PRINT ENGINE — Clean 80mm Thermal & A4 Invoice / Report Printing
+   ================================================================ */
+@media print {
+  @page {
+    margin: 8mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-reset {
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    max-width: none !important;
+    width: 100% !important;
+  }
+
+  /* Thermal 80mm receipt mode */
+  body.print-thermal {
+    width: 80mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    page: thermal;
+  }
+}
+
+@page thermal {
+  size: 80mm auto;
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
