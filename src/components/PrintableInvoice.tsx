@@ -25,80 +25,83 @@ export function ThermalReceiptView({
   const items = sale.items || [];
 
   return (
-    <div className="mx-auto w-[272px] bg-white px-3 py-3 font-mono text-[11px] leading-[1.4] text-black print:w-[70mm] print:p-2">
+    <div className="mx-auto w-[276px] bg-white px-3 py-3 font-sans text-[12px] font-semibold leading-[1.35] text-black tabular-nums">
       <div className="text-center">
-        <div className="text-[15px] font-bold tracking-tight uppercase">
+        <div className="text-[18px] font-black tracking-wide uppercase leading-tight">
           {settings.shop_name}
         </div>
         {settings.tagline && (
-          <div className="mt-0.5 text-[10px] text-neutral-700">
+          <div className="mt-0.5 text-[10.5px] font-bold">
             {settings.tagline}
           </div>
         )}
-        <div className="mt-1 text-[10px]">{settings.address}</div>
-        <div className="text-[10px]">Tel: {settings.phone}</div>
+        <div className="mt-0.5 text-[11px] font-semibold">{settings.address}</div>
+        <div className="mt-0.5 text-[12px] font-extrabold">TEL: {settings.phone}</div>
         {settings.registration_no && (
-          <div className="text-[10px]">Reg: {settings.registration_no}</div>
+          <div className="text-[10.5px] font-semibold">REG: {settings.registration_no}</div>
         )}
       </div>
 
-      <div className="my-2.5 border-t border-dashed border-black" />
+      <div className="my-2 border-t-2 border-black" />
 
-      <div className="flex flex-col gap-0.5 text-[10.5px]">
+      <div className="flex flex-col gap-0.5 text-[11px]">
         <div className="flex justify-between">
-          <span>Invoice:</span>
-          <span className="font-bold">{sale.invoice_number}</span>
+          <span className="font-bold">INVOICE</span>
+          <span className="font-extrabold">{sale.invoice_number}</span>
         </div>
         <div className="flex justify-between">
-          <span>Date:</span>
+          <span className="font-bold">DATE</span>
           <span>{formatDateTime(sale.sold_at)}</span>
         </div>
         <div className="flex justify-between">
-          <span>Customer:</span>
-          <span className="max-w-[170px] truncate text-right font-medium">
+          <span className="font-bold">CUSTOMER</span>
+          <span className="max-w-[160px] truncate text-right font-extrabold">
             {sale.customer_name}
           </span>
         </div>
         {sale.vehicle_no && (
           <div className="flex justify-between">
-            <span>Vehicle No:</span>
-            <span className="font-bold">{sale.vehicle_no}</span>
+            <span className="font-bold">VEHICLE NO</span>
+            <span className="font-extrabold">{sale.vehicle_no}</span>
           </div>
         )}
         <div className="flex justify-between">
-          <span>Cashier:</span>
-          <span>{sale.cashier_name}</span>
+          <span className="font-bold">CASHIER</span>
+          <span className="max-w-[160px] truncate text-right">{sale.cashier_name}</span>
         </div>
         {sale.status !== "completed" && (
-          <div className="mt-1 border border-black py-0.5 text-center font-bold uppercase">
+          <div className="mt-1 border-2 border-black py-0.5 text-center font-black uppercase">
             *** {sale.status} ***
           </div>
         )}
       </div>
 
-      <div className="my-2.5 border-t border-dashed border-black" />
+      <div className="my-2 border-t-[1.5px] border-black" />
 
-      <div className="flex justify-between text-[10px] font-bold uppercase">
-        <span>Item</span>
-        <span>Amount ({sym})</span>
+      <div className="flex justify-between text-[10.5px] font-extrabold uppercase">
+        <span>ITEM / QTY x RATE</span>
+        <span>AMOUNT ({sym})</span>
       </div>
-      <div className="my-1 border-t border-black/40" />
+      <div className="my-1.5 border-t-[1.5px] border-black" />
 
       <div className="flex flex-col gap-2">
         {items.map((item) => (
           <div key={item.id}>
-            <div className="font-semibold leading-snug">
+            <div className="text-[12px] font-extrabold leading-tight">
               {item.product_name}
             </div>
-            <div className="flex justify-between text-[10.5px] tabular-nums text-neutral-800">
+            <div className="mt-0.5 flex justify-between text-[11.5px] font-bold">
               <span>
                 {formatQty(item.quantity, item.is_loose)}
-                {item.is_loose ? "L" : "x"} @ {item.unit_price.toLocaleString("en-LK", { minimumFractionDigits: 2 })}
+                {item.is_loose ? "L" : " x"}{" "}
+                {item.unit_price.toLocaleString("en-LK", {
+                  minimumFractionDigits: 2,
+                })}
                 {item.discount_amount > 0
                   ? ` (-${item.discount_amount.toFixed(0)})`
                   : ""}
               </span>
-              <span className="font-semibold text-black">
+              <span className="font-extrabold">
                 {item.line_total.toLocaleString("en-LK", {
                   minimumFractionDigits: 2,
                 })}
@@ -108,60 +111,60 @@ export function ThermalReceiptView({
         ))}
       </div>
 
-      <div className="my-2.5 border-t border-dashed border-black" />
+      <div className="my-2 border-t-[1.5px] border-black" />
 
-      <div className="flex flex-col gap-1 tabular-nums">
+      <div className="flex flex-col gap-1 text-[11.5px] font-bold">
         <div className="flex justify-between">
-          <span>Subtotal</span>
-          <span>{formatLKR(sale.subtotal, sym)}</span>
+          <span>SUBTOTAL</span>
+          <span className="font-extrabold">{formatLKR(sale.subtotal, sym)}</span>
         </div>
         {sale.discount_amount > 0 && (
           <div className="flex justify-between">
-            <span>Bill Discount</span>
-            <span>- {formatLKR(sale.discount_amount, sym)}</span>
+            <span>DISCOUNT</span>
+            <span className="font-extrabold">- {formatLKR(sale.discount_amount, sym)}</span>
           </div>
         )}
         {sale.tax_amount > 0 && (
           <div className="flex justify-between">
-            <span>Tax ({settings.tax_rate}%)</span>
-            <span>{formatLKR(sale.tax_amount, sym)}</span>
+            <span>TAX ({settings.tax_rate}%)</span>
+            <span className="font-extrabold">{formatLKR(sale.tax_amount, sym)}</span>
           </div>
         )}
-        <div className="mt-1 flex justify-between border-t border-black pt-1.5 text-[14px] font-bold">
+        <div className="mt-1 flex justify-between border-y-2 border-black py-1.5 text-[15px] font-black">
           <span>TOTAL</span>
           <span>{formatLKR(sale.total_amount, sym)}</span>
         </div>
       </div>
 
-      <div className="my-2.5 border-t border-dashed border-black" />
-
-      <div className="flex flex-col gap-0.5 text-[10.5px] tabular-nums">
+      <div className="mt-2 flex flex-col gap-0.5 text-[11px]">
         <div className="flex justify-between">
-          <span>Payment:</span>
-          <span className="font-semibold">
+          <span className="font-bold">PAYMENT</span>
+          <span className="font-extrabold">
             {PAYMENT_LABELS[sale.payment_method] || sale.payment_method}
           </span>
         </div>
         {sale.payment_method === "cash" && (
           <>
             <div className="flex justify-between">
-              <span>Tendered:</span>
-              <span>{formatLKR(sale.amount_tendered, sym)}</span>
+              <span className="font-bold">CASH RECEIVED</span>
+              <span className="font-extrabold">
+                {formatLKR(sale.amount_tendered, sym)}
+              </span>
             </div>
-            <div className="flex justify-between font-bold">
-              <span>Change Due:</span>
+            <div className="flex justify-between font-extrabold">
+              <span>BALANCE / CHANGE</span>
               <span>{formatLKR(sale.change_due, sym)}</span>
             </div>
           </>
         )}
       </div>
 
-      <div className="my-3 border-t border-dashed border-black" />
+      <div className="my-2.5 border-t-[1.5px] border-dashed border-black" />
 
-      <div className="text-center text-[10px] leading-relaxed text-neutral-700">
+      <div className="text-center text-[10.5px] font-bold leading-snug">
         {settings.receipt_footer}
       </div>
-      <div className="mt-1.5 text-center text-[9.5px] font-bold text-black">
+      <div className="mt-1.5 text-center text-[11px] font-black text-black">
         Powered By Monolith LK 0765917189
       </div>
     </div>
