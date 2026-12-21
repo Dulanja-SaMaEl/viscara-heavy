@@ -17,7 +17,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
-import { cn, daysAgoISO, formatDateTime, todayISO } from "@/lib/format";
+import { PaginationBar } from "@/components/PaginationBar";
+import { cn, daysAgoISO, formatDateTime, todayISO, toSriLankaDateISO } from "@/lib/format";
 import type { ActivityLog, AppUser } from "@/types/pos";
 
 const ACTION_TYPES = [
@@ -51,6 +52,9 @@ export default function ActivityAndUsersPage() {
   const [actionFilter, setActionFilter] = useState("ALL");
   const [userFilter, setUserFilter] = useState("ALL");
   const [search, setSearch] = useState("");
+  const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   // Create user form
   const [newUsername, setNewUsername] = useState("");
@@ -89,16 +93,35 @@ export default function ActivityAndUsersPage() {
 
   const filteredLogs = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return logs;
-    return logs.filter(
-      (l) =>
+    const list = logs.filter((l) => {
+      const d = toSriLankaDateISO(l.created_at);
+      if (dateFrom && d < dateFrom) return false;
+      if (dateTo && d > dateTo) return false;
+      if (!q) return true;
+      return (
         l.summary.toLowerCase().includes(q) ||
         l.username.toLowerCase().includes(q) ||
         l.user_name.toLowerCase().includes(q) ||
         l.action.toLowerCase().includes(q) ||
         (l.entity_id && l.entity_id.toLowerCase().includes(q))
+      );
+    });
+    const mult = sortDir === "asc" ? 1 : -1;
+    return [...list].sort(
+      (a, b) =>
+        (new Date(a.created_at).getTime() - new Date(b.created_at).getTime()) *
+        mult
     );
-  }, [logs, search]);
+  }, [logs, dateFrom, dateTo, search, sortDir]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [dateFrom, dateTo, actionFilter, userFilter, search, sortDir]);
+
+  const paginatedLogs = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredLogs.slice(start, start + pageSize);
+  }, [filteredLogs, page, pageSize]);
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -283,6 +306,16 @@ export default function ActivityAndUsersPage() {
                 ))}
               </select>
 
+              <select
+                value={sortDir}
+                onChange={(e) => setSortDir(e.target.value as "desc" | "asc")}
+                aria-label="Sort activity logs by date"
+                className="h-9 rounded-lg border border-line bg-surface-subtle px-2.5 text-xs font-semibold"
+              >
+                <option value="desc">Date: Newest First</option>
+                <option value="asc">Date: Oldest First</option>
+              </select>
+
               <input
                 type="date"
                 value={dateFrom}
@@ -321,7 +354,7 @@ export default function ActivityAndUsersPage() {
                         Loading activity records...
                       </td>
                     </tr>
-                  ) : filteredLogs.length === 0 ? (
+                  ) : paginatedLogs.length === 0 ? (
                     <tr>
                       <td
                         colSpan={5}
@@ -331,7 +364,7 @@ export default function ActivityAndUsersPage() {
                       </td>
                     </tr>
                   ) : (
-                    filteredLogs.map((log) => (
+                    paginatedLogs.map((log) => (
                       <tr key={log.id} className="hover:bg-surface-subtle/60">
                         <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[11px] text-ink-secondary">
                           {formatDateTime(log.created_at)}
@@ -370,6 +403,14 @@ export default function ActivityAndUsersPage() {
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              totalItems={filteredLogs.length}
+              page={page}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              pageSizeOptions={[10, 25, 50, 100]}
+            />
           </div>
         )}
 

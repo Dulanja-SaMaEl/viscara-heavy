@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Car, Plus, Users } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
+import { PaginationBar } from "@/components/PaginationBar";
 import { formatLKR } from "@/lib/format";
 import type { Customer } from "@/types/pos";
 
@@ -17,6 +18,8 @@ export default function CustomersPage() {
   const [vehicleType, setVehicleType] = useState("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const loadCustomers = useCallback(async () => {
     try {
@@ -172,7 +175,9 @@ export default function CustomersPage() {
                     </td>
                   </tr>
                 ) : (
-                  customers.map((c) => (
+                  customers
+                    .slice((page - 1) * pageSize, page * pageSize)
+                    .map((c) => (
                     <tr key={c.id} className="hover:bg-surface-subtle/60">
                       <td className="px-4 py-3 font-bold text-ink">{c.name}</td>
                       <td className="px-4 py-3 font-mono text-ink-secondary">
@@ -222,6 +227,16 @@ export default function CustomersPage() {
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            totalItems={customers.length}
+            page={page}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
         </div>
       </div>
     </AppShell>

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Plus, Trash2, Truck } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
+import { PaginationBar } from "@/components/PaginationBar";
 import { formatDateTime, formatLKR, formatQty } from "@/lib/format";
 import type { Product, Purchase, Supplier } from "@/types/pos";
 
@@ -32,6 +33,8 @@ export default function PurchasesPage() {
     { product_id: "", quantity: "12", unit_cost: "", updated_selling_price: "" },
   ]);
   const [submitting, setSubmitting] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const loadAll = useCallback(async () => {
     try {
@@ -405,7 +408,9 @@ export default function PurchasesPage() {
                     </td>
                   </tr>
                 ) : (
-                  purchases.map((grn) => (
+                  purchases
+                    .slice((page - 1) * pageSize, page * pageSize)
+                    .map((grn) => (
                     <tr key={grn.id} className="hover:bg-surface-subtle/60">
                       <td className="px-4 py-3 font-mono font-bold text-ink">
                         {grn.grn_number}
@@ -447,6 +452,13 @@ export default function PurchasesPage() {
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            totalItems={purchases.length}
+            page={page}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </div>
       </div>
     </AppShell>

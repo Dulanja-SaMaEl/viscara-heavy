@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
+import { PaginationBar } from "@/components/PaginationBar";
 import { daysAgoISO, formatLKR, todayISO } from "@/lib/format";
 import type { Expense, ExpenseCategory } from "@/types/pos";
 
@@ -21,11 +22,16 @@ export default function ExpensesPage() {
   const [categories, setCategories] = useState<ExpenseCategory[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Filters
+  // Filters & Sorting & Pagination
   const [dateFrom, setDateFrom] = useState(daysAgoISO(30));
   const [dateTo, setDateTo] = useState(todayISO());
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState<
+    "date_desc" | "date_asc" | "amount_desc" | "amount_asc"
+  >("date_desc");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   // New Expense Form
   const [category, setCategory] = useState("Rent");
@@ -71,7 +77,9 @@ export default function ExpensesPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return expenses.filter((ex) => {
+    const list = expenses.filter((ex) => {
+      if (dateFrom && ex.expense_date < dateFrom) return false;
+      if (dateTo && ex.expense_date > dateTo) return false;
       if (categoryFilter !== "ALL" && ex.category !== categoryFilter) {
         return false;
       }
@@ -83,7 +91,31 @@ export default function ExpensesPage() {
         (ex.reference_no && ex.reference_no.toLowerCase().includes(q))
       );
     });
-  }, [expenses, categoryFilter, search]);
+
+    return [...list].sort((a, b) => {
+      if (sortBy === "date_asc") {
+        return (
+          a.expense_date.localeCompare(b.expense_date) ||
+          a.created_at.localeCompare(b.created_at)
+        );
+      }
+      if (sortBy === "amount_desc") return b.amount - a.amount;
+      if (sortBy === "amount_asc") return a.amount - b.amount;
+      return (
+        b.expense_date.localeCompare(a.expense_date) ||
+        b.created_at.localeCompare(a.created_at)
+      );
+    });
+  }, [expenses, dateFrom, dateTo, categoryFilter, search, sortBy]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [dateFrom, dateTo, categoryFilter, search, sortBy]);
+
+  const paginatedExpenses = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, page, pageSize]);
 
   const metrics = useMemo(() => {
     const total = filtered.reduce((s, e) => s + e.amount, 0);
@@ -501,6 +533,18 @@ export default function ExpensesPage() {
               ))}
             </select>
 
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              aria-label="Sort expenses"
+              className="h-9 rounded-lg border border-line bg-surface-subtle px-2.5 text-xs font-semibold"
+            >
+              <option value="date_desc">Date: Newest First</option>
+              <option value="date_asc">Date: Oldest First</option>
+              <option value="amount_desc">Amount: High to Low</option>
+              <option value="amount_asc">Amount: Low to High</option>
+            </select>
+
             <input
               type="date"
               value={dateFrom}
@@ -541,7 +585,7 @@ export default function ExpensesPage() {
                       Loading expenses...
                     </td>
                   </tr>
-                ) : filtered.length === 0 ? (
+                ) : paginatedExpenses.length === 0 ? (
                   <tr>
                     <td
                       colSpan={7}
@@ -551,7 +595,7 @@ export default function ExpensesPage() {
                     </td>
                   </tr>
                 ) : (
-                  filtered.map((ex) => (
+                  paginatedExpenses.map((ex) => (
                     <tr key={ex.id} className="hover:bg-surface-subtle/60">
                       <td className="px-4 py-3 font-mono text-ink-secondary">
                         {ex.expense_date}
@@ -602,6 +646,13 @@ export default function ExpensesPage() {
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            totalItems={filtered.length}
+            page={page}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </div>
       </div>
 

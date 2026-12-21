@@ -25,6 +25,7 @@ import {
 } from "recharts";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
+import { PaginationBar } from "@/components/PaginationBar";
 import {
   cn,
   daysAgoISO,
@@ -45,11 +46,16 @@ type ReportTab =
 
 export default function ReportsPage() {
   const [tab, setTab] = useState<ReportTab>("overview");
-  const [dateFrom, setDateFrom] = useState(daysAgoISO(30));
+  const [dateFrom, setDateFrom] = useState(todayISO());
   const [dateTo, setDateTo] = useState(todayISO());
   const [report, setReport] = useState<ReportsSummary | null>(null);
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [loading, setLoading] = useState(true);
+  const [prodPage, setProdPage] = useState(1);
+  const [reorderPage, setReorderPage] = useState(1);
+  const [movePage, setMovePage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [moveSortDir, setMoveSortDir] = useState<"desc" | "asc">("desc");
 
   const loadReports = useCallback(async () => {
     setLoading(true);
@@ -61,6 +67,9 @@ export default function ReportsPage() {
       const [rData, mData] = await Promise.all([rRes.json(), mRes.json()]);
       setReport(rData);
       setMovements(mData.movements || []);
+      setProdPage(1);
+      setReorderPage(1);
+      setMovePage(1);
     } catch {
       toast.error("Failed to generate reports");
     } finally {
@@ -84,8 +93,7 @@ export default function ReportsPage() {
       setDateFrom(daysAgoISO(30));
       setDateTo(today);
     } else {
-      const now = new Date();
-      const first = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+      const first = `${today.slice(0, 7)}-01`;
       setDateFrom(first);
       setDateTo(today);
     }
@@ -113,10 +121,12 @@ export default function ReportsPage() {
     ];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), "Summary");
 
-    // 2. Daily Sales Trend
+    // 2. Daily Sales Trend (sorted chronologically by date)
     XLSX.utils.book_append_sheet(
       wb,
-      XLSX.utils.json_to_sheet(report.daily_trend),
+      XLSX.utils.json_to_sheet(
+        [...report.daily_trend].sort((a, b) => a.date.localeCompare(b.date))
+      ),
       "Daily Sales"
     );
 
@@ -175,11 +185,16 @@ export default function ReportsPage() {
       "Pending Pricing"
     );
 
-    // 8. Stock Movements
+    // 8. Stock Movements (sorted by active sort direction)
+    const sortedMovementsForExport = [...movements].sort((a, b) => {
+      const diff =
+        new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+      return moveSortDir === "asc" ? diff : -diff;
+    });
     XLSX.utils.book_append_sheet(
       wb,
       XLSX.utils.json_to_sheet(
-        movements.map((m) => ({
+        sortedMovementsForExport.map((m) => ({
           Date: formatDateTime(m.created_at),
           SKU: m.sku,
           Product: m.product_name,
@@ -498,7 +513,9 @@ export default function ReportsPage() {
                           </td>
                         </tr>
                       ) : (
-                        report.top_products.map((p) => (
+                        report.top_products
+                          .slice((prodPage - 1) * pageSize, prodPage * pageSize)
+                          .map((p) => (
                           <tr key={p.sku} className="hover:bg-surface-subtle/60">
                             <td className="px-4 py-3 font-mono font-semibold text-ink-secondary">
                               {p.sku}
@@ -535,6 +552,13 @@ export default function ReportsPage() {
                     </tbody>
                   </table>
                 </div>
+                <PaginationBar
+                  totalItems={report.top_products.length}
+                  page={prodPage}
+                  pageSize={pageSize}
+                  onPageChange={setProdPage}
+                  onPageSizeChange={setPageSize}
+                />
               </div>
             )}
 
@@ -729,7 +753,9 @@ export default function ReportsPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-line tabular-nums">
-                        {report.low_stock_items.map((p) => (
+                        {report.low_stock_items
+                          .slice((reorderPage - 1) * pageSize, reorderPage * pageSize)
+                          .map((p) => (
                           <tr key={p.id}>
                             <td className="px-4 py-2.5 font-mono text-ink-secondary">
                               {p.sku}
@@ -754,6 +780,13 @@ export default function ReportsPage() {
                       </tbody>
                     </table>
                   </div>
+                  <PaginationBar
+                    totalItems={report.low_stock_items.length}
+                    page={reorderPage}
+                    pageSize={pageSize}
+                    onPageChange={setReorderPage}
+                    onPageSizeChange={setPageSize}
+                  />
                 </div>
               </div>
             )}
@@ -761,10 +794,22 @@ export default function ReportsPage() {
             {/* TAB 5: STOCK MOVEMENT AUDIT LOG */}
             {tab === "movements" && (
               <div className="overflow-hidden rounded-xl border border-line bg-surface">
-                <div className="border-b border-line px-5 py-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3.5">
                   <h2 className="text-sm font-bold text-ink">
                     Stock Movement Audit Trail (Latest {movements.length} events)
                   </h2>
+                  <select
+                    value={moveSortDir}
+                    onChange={(e) => {
+                      setMoveSortDir(e.target.value as "desc" | "asc");
+                      setMovePage(1);
+                    }}
+                    aria-label="Sort stock movements by date"
+                    className="no-print h-8 rounded-lg border border-line bg-surface-subtle px-2.5 text-xs font-semibold"
+                  >
+                    <option value="desc">Date: Newest First</option>
+                    <option value="asc">Date: Oldest First</option>
+                  </select>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
@@ -779,7 +824,15 @@ export default function ReportsPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line tabular-nums">
-                      {movements.map((m) => (
+                      {[...movements]
+                        .sort((a, b) => {
+                          const diff =
+                            new Date(a.created_at).getTime() -
+                            new Date(b.created_at).getTime();
+                          return moveSortDir === "asc" ? diff : -diff;
+                        })
+                        .slice((movePage - 1) * pageSize, movePage * pageSize)
+                        .map((m) => (
                         <tr key={m.id}>
                           <td className="px-4 py-2.5 text-ink-secondary">
                             {formatDateTime(m.created_at)}
@@ -823,6 +876,13 @@ export default function ReportsPage() {
                     </tbody>
                   </table>
                 </div>
+                <PaginationBar
+                  totalItems={movements.length}
+                  page={movePage}
+                  pageSize={pageSize}
+                  onPageChange={setMovePage}
+                  onPageSizeChange={setPageSize}
+                />
               </div>
             )}
 

@@ -80,6 +80,7 @@ export function calcGrossMarginPct(revenue: number, cost: number): number {
 export function formatDateTime(iso: string): string {
   try {
     return new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Colombo",
       year: "numeric",
       month: "short",
       day: "2-digit",
@@ -89,6 +90,19 @@ export function formatDateTime(iso: string): string {
     }).format(new Date(iso));
   } catch {
     return iso;
+  }
+}
+
+export function formatTimeOnly(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Colombo",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    }).format(new Date(iso));
+  } catch {
+    return "";
   }
 }
 
@@ -104,19 +118,31 @@ export function formatDateOnly(iso: string): string {
   }
 }
 
+export function toSriLankaDateISO(isoOrDate: string | Date): string {
+  try {
+    const dt = typeof isoOrDate === "string" ? new Date(isoOrDate) : isoOrDate;
+    // Asia/Colombo is fixed UTC+05:30 year-round (no DST)
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Colombo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(dt);
+    const y = parts.find((p) => p.type === "year")?.value ?? "2026";
+    const m = parts.find((p) => p.type === "month")?.value ?? "01";
+    const d = parts.find((p) => p.type === "day")?.value ?? "01";
+    return `${y}-${m}-${d}`;
+  } catch {
+    return typeof isoOrDate === "string" ? isoOrDate.slice(0, 10) : todayISO();
+  }
+}
+
 export function todayISO(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  return toSriLankaDateISO(new Date());
 }
 
 export function daysAgoISO(days: number): string {
   const dt = new Date();
   dt.setDate(dt.getDate() - days);
-  const y = dt.getFullYear();
-  const m = String(dt.getMonth() + 1).padStart(2, "0");
-  const d = String(dt.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  return toSriLankaDateISO(dt);
 }

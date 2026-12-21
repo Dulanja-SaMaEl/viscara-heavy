@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
+import { PaginationBar } from "@/components/PaginationBar";
 import {
   calcMarkupPct,
   cn,
@@ -51,6 +52,11 @@ export default function InventoryPage() {
   const [statusFilter, setStatusFilter] = useState<
     "all" | "active" | "pending" | "low" | "out" | "loose" | "bage"
   >("all");
+  const [sortBy, setSortBy] = useState<
+    "sku_asc" | "name_asc" | "sell_desc" | "sell_asc" | "stock_asc" | "stock_desc"
+  >("sku_asc");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   // Modals
   const [editing, setEditing] = useState<Product | null>(null);
@@ -110,7 +116,7 @@ export default function InventoryPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return products.filter((p) => {
+    const list = products.filter((p) => {
       if (category !== "ALL" && p.category !== category) return false;
       if (statusFilter === "active" && p.pricing_status !== "active")
         return false;
@@ -151,7 +157,28 @@ export default function InventoryPage() {
         (p.remarks && p.remarks.toLowerCase().includes(q))
       );
     });
-  }, [products, category, statusFilter, search]);
+
+    const effStock = (p: Product) =>
+      p.stock_parent_id ? Number(p.parent_stock ?? 0) : p.current_stock;
+
+    return [...list].sort((a, b) => {
+      if (sortBy === "name_asc") return a.name.localeCompare(b.name);
+      if (sortBy === "sell_desc") return b.selling_price - a.selling_price;
+      if (sortBy === "sell_asc") return a.selling_price - b.selling_price;
+      if (sortBy === "stock_asc") return effStock(a) - effStock(b);
+      if (sortBy === "stock_desc") return effStock(b) - effStock(a);
+      return a.sku.localeCompare(b.sku);
+    });
+  }, [products, category, statusFilter, search, sortBy]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [category, statusFilter, search, sortBy]);
+
+  const paginatedProducts = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, page, pageSize]);
 
   const openCreate = () => {
     setEditing(null);
@@ -357,6 +384,20 @@ export default function InventoryPage() {
                 </option>
               ))}
             </select>
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              aria-label="Sort inventory"
+              className="h-10 rounded-lg border border-line bg-surface-subtle px-3 text-xs font-semibold text-ink"
+            >
+              <option value="sku_asc">Sort: SKU (A–Z)</option>
+              <option value="name_asc">Sort: Name (A–Z)</option>
+              <option value="sell_desc">Price: High to Low</option>
+              <option value="sell_asc">Price: Low to High</option>
+              <option value="stock_asc">Stock: Low to High</option>
+              <option value="stock_desc">Stock: High to Low</option>
+            </select>
           </div>
 
           <div className="mt-3 flex flex-wrap gap-1.5">
@@ -415,7 +456,7 @@ export default function InventoryPage() {
                       Loading Viscara catalog...
                     </td>
                   </tr>
-                ) : filtered.length === 0 ? (
+                ) : paginatedProducts.length === 0 ? (
                   <tr>
                     <td
                       colSpan={9}
@@ -425,7 +466,7 @@ export default function InventoryPage() {
                     </td>
                   </tr>
                 ) : (
-                  filtered.map((p) => {
+                  paginatedProducts.map((p) => {
                     const markup = calcMarkupPct(
                       p.purchase_price,
                       p.selling_price
@@ -552,6 +593,13 @@ export default function InventoryPage() {
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            totalItems={filtered.length}
+            page={page}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </div>
       </div>
 

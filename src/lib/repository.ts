@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
 import { readLocalDb, writeLocalDb } from "@/lib/local-store";
-import { calcGrossMarginPct, todayISO } from "@/lib/format";
+import { calcGrossMarginPct, todayISO, toSriLankaDateISO } from "@/lib/format";
 import type {
   ActivityLog,
   AppUser,
@@ -395,9 +395,9 @@ export async function listSales(from?: string, to?: string): Promise<Sale[]> {
       .from("sales")
       .select("*, sale_items(*)")
       .order("sold_at", { ascending: false })
-      .limit(500);
-    if (from) q = q.gte("sold_at", `${from}T00:00:00.000Z`);
-    if (to) q = q.lte("sold_at", `${to}T23:59:59.999Z`);
+      .limit(1000);
+    if (from) q = q.gte("sold_at", `${from}T00:00:00+05:30`);
+    if (to) q = q.lte("sold_at", `${to}T23:59:59.999+05:30`);
     const { data, error } = await q;
     if (error) throw new Error(error.message);
     return (data || []).map((r) => normalizeSale(r));
@@ -406,12 +406,12 @@ export async function listSales(from?: string, to?: string): Promise<Sale[]> {
   const db = readLocalDb();
   return db.sales
     .filter((s) => {
-      const d = s.sold_at.slice(0, 10);
+      const d = toSriLankaDateISO(s.sold_at);
       if (from && d < from) return false;
       if (to && d > to) return false;
       return true;
     })
-    .sort((a, b) => b.sold_at.localeCompare(a.sold_at));
+    .sort((a, b) => new Date(b.sold_at).getTime() - new Date(a.sold_at).getTime());
 }
 
 export async function getSaleById(id: string): Promise<Sale | null> {
@@ -1243,8 +1243,8 @@ export async function listActivityLogs(filters?: {
       .select("*")
       .order("created_at", { ascending: false })
       .limit(limit);
-    if (filters?.from) q = q.gte("created_at", `${filters.from}T00:00:00.000Z`);
-    if (filters?.to) q = q.lte("created_at", `${filters.to}T23:59:59.999Z`);
+    if (filters?.from) q = q.gte("created_at", `${filters.from}T00:00:00+05:30`);
+    if (filters?.to) q = q.lte("created_at", `${filters.to}T23:59:59.999+05:30`);
     if (filters?.action && filters.action !== "ALL") {
       q = q.eq("action", filters.action);
     }
@@ -1258,7 +1258,7 @@ export async function listActivityLogs(filters?: {
 
   return readLocalDb()
     .activity_logs.filter((l) => {
-      const d = l.created_at.slice(0, 10);
+      const d = toSriLankaDateISO(l.created_at);
       if (filters?.from && d < filters.from) return false;
       if (filters?.to && d > filters.to) return false;
       if (filters?.action && filters.action !== "ALL" && l.action !== filters.action) {
@@ -1355,7 +1355,7 @@ export async function getReportsSummary(
       (s.items || []).reduce((acc, it) => acc + it.discount_amount, 0);
     totalTax += s.tax_amount;
 
-    const day = s.sold_at.slice(0, 10);
+    const day = toSriLankaDateISO(s.sold_at);
     const dEntry = dailyMap.get(day) || {
       date: day,
       revenue: 0,

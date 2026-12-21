@@ -2,38 +2,64 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import * as XLSX from "xlsx";
-import { Ban, Download, Printer, Search } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Ban,
+  Download,
+  Printer,
+  Search,
+} from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
+import { PaginationBar } from "@/components/PaginationBar";
 import { InvoicePrintModal } from "@/components/PrintableInvoice";
 import {
   cn,
   daysAgoISO,
   formatDateTime,
   formatLKR,
-  formatQty,
+  formatSaleQtyLabel,
+  formatTimeOnly,
   todayISO,
+  toSriLankaDateISO,
 } from "@/lib/format";
 import type { Sale, ShopSettings } from "@/types/pos";
+
+type SortKey = "sold_at" | "invoice_number" | "total_amount" | "gross_profit";
+type SortDir = "asc" | "desc";
+type DatePreset = "today" | "yesterday" | "7d" | "30d" | "month" | "all" | "custom";
 
 export default function SalesLedgerPage() {
   const [sales, setSales] = useState<Sale[]>([]);
   const [settings, setSettings] = useState<ShopSettings | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const [dateFrom, setDateFrom] = useState(daysAgoISO(30));
+  // Default to TODAY ONLY
+  const [preset, setPreset] = useState<DatePreset>("today");
+  const [dateFrom, setDateFrom] = useState(todayISO());
   const [dateTo, setDateTo] = useState(todayISO());
   const [search, setSearch] = useState("");
   const [paymentFilter, setPaymentFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
+
+  // Sorting & Pagination
+  const [sortKey, setSortKey] = useState<SortKey>("sold_at");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const [previewSale, setPreviewSale] = useState<Sale | null>(null);
 
   const loadSales = useCallback(async () => {
     setLoading(true);
     try {
+      const qs = new URLSearchParams();
+      if (dateFrom) qs.set("from", dateFrom);
+      if (dateTo) qs.set("to", dateTo);
       const [sRes, cfgRes] = await Promise.all([
-        fetch(`/api/sales?from=${dateFrom}&to=${dateTo}`),
+        fetch(`/api/sales?${qs.toString()}`),
         fetch("/api/settings"),
       ]);
       const [sData, cfgData] = await Promise.all([sRes.json(), cfgRes.json()]);
@@ -50,9 +76,52 @@ export default function SalesLedgerPage() {
     loadSales();
   }, [loadSales]);
 
-  const filtered = useMemo(() => {
+  // Reset to page 1 when filters or sort order change
+  useEffect(() => {
+    setPage(1);
+  }, [dateFrom, dateTo, search, paymentFilter, statusFilter, sortKey, sortDir]);
+
+  const applyPreset = (next: Exclude<DatePreset, "custom">) => {
+    const today = todayISO();
+    setPreset(next);
+    if (next === "today") {
+      setDateFrom(today);
+      setDateTo(today);
+    } else if (next === "yesterday") {
+      const y = daysAgoISO(1);
+      setDateFrom(y);
+      setDateTo(y);
+    } else if (next === "7d") {
+      setDateFrom(daysAgoISO(6));
+      setDateTo(today);
+    } else if (next === "30d") {
+      setDateFrom(daysAgoISO(29));
+      setDateTo(today);
+    } else if (next === "month") {
+      setDateFrom(`${today.slice(0, 7)}-01`);
+      setDateTo(today);
+    } else {
+      setDateFrom("");
+      setDateTo("");
+    }
+  };
+
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setSortKey(key);
+      setSortDir("desc");
+    }
+  };
+
+  const sortedFiltered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sales.filter((s) => {
+    const filtered = sales.filter((s) => {
+      // Extra client-side date guard in Sri Lanka local date (+05:30)
+      const saleDay = toSriLankaDateISO(s.sold_at);
+      if (dateFrom && saleDay < dateFrom) return false;
+      if (dateTo && saleDay > dateTo) return false;
       if (paymentFilter !== "ALL" && s.payment_method !== paymentFilter)
         return false;
       if (statusFilter !== "ALL" && s.status !== statusFilter) return false;
@@ -61,21 +130,49 @@ export default function SalesLedgerPage() {
         s.invoice_number.toLowerCase().includes(q) ||
         s.customer_name.toLowerCase().includes(q) ||
         (s.vehicle_no && s.vehicle_no.toLowerCase().includes(q)) ||
-        (s.items || []).some((it) =>
-          it.product_name.toLowerCase().includes(q)
-        )
+        (s.items || []).some((it) => it.product_name.toLowerCase().includes(q))
       );
     });
-  }, [sales, paymentFilter, statusFilter, search]);
+
+    const mult = sortDir === "asc" ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (sortKey === "sold_at") {
+        return (
+          (new Date(a.sold_at).getTime() - new Date(b.sold_at).getTime()) * mult
+        );
+      }
+      if (sortKey === "invoice_number") {
+        return a.invoice_number.localeCompare(b.invoice_number) * mult;
+      }
+      if (sortKey === "total_amount") {
+        return (a.total_amount - b.total_amount) * mult;
+      }
+      return (a.gross_profit - b.gross_profit) * mult;
+    });
+  }, [
+    sales,
+    dateFrom,
+    dateTo,
+    paymentFilter,
+    statusFilter,
+    search,
+    sortKey,
+    sortDir,
+  ]);
+
+  const paginatedRows = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return sortedFiltered.slice(start, start + pageSize);
+  }, [sortedFiltered, page, pageSize]);
 
   const summary = useMemo(() => {
-    const valid = filtered.filter((s) => s.status === "completed");
+    const valid = sortedFiltered.filter((s) => s.status === "completed");
     return {
       count: valid.length,
       revenue: valid.reduce((a, s) => a + s.total_amount, 0),
       profit: valid.reduce((a, s) => a + s.gross_profit, 0),
     };
-  }, [filtered]);
+  }, [sortedFiltered]);
 
   const handleVoid = async (sale: Sale) => {
     const reason = window.prompt(
@@ -99,13 +196,23 @@ export default function SalesLedgerPage() {
   };
 
   const exportExcel = () => {
-    const rows = filtered.map((s) => ({
+    if (sortedFiltered.length === 0) {
+      toast.error("No sales in the active date filter to export");
+      return;
+    }
+    // Exports the EXACT date-filtered & sorted rows in the exact active sort order
+    const rows = sortedFiltered.map((s) => ({
       "Invoice #": s.invoice_number,
-      Date: formatDateTime(s.sold_at),
+      Date: toSriLankaDateISO(s.sold_at),
+      Time: formatTimeOnly(s.sold_at),
+      "Date & Time": formatDateTime(s.sold_at),
       Customer: s.customer_name,
       "Vehicle No": s.vehicle_no || "",
       Items: (s.items || [])
-        .map((i) => `${formatQty(i.quantity, i.is_loose)}x ${i.product_name}`)
+        .map(
+          (i) =>
+            `${formatSaleQtyLabel(i.quantity, i.is_loose, i.pack_size)} ${i.product_name}`
+        )
         .join("; "),
       Payment: s.payment_method,
       Status: s.status,
@@ -119,8 +226,23 @@ export default function SalesLedgerPage() {
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "SalesLog");
-    XLSX.writeFile(wb, `Viscara-Sales-${dateFrom}-to-${dateTo}.xlsx`);
-    toast.success("Exported Sales Ledger to Excel");
+    const label =
+      dateFrom && dateTo
+        ? dateFrom === dateTo
+          ? dateFrom
+          : `${dateFrom}-to-${dateTo}`
+        : "all-dates";
+    XLSX.writeFile(wb, `Viscara-Sales-${label}-${sortKey}-${sortDir}.xlsx`);
+    toast.success(`Exported ${rows.length} sorted sales to Excel`);
+  };
+
+  const SortIcon = ({ col }: { col: SortKey }) => {
+    if (sortKey !== col) return <ArrowUpDown className="size-3 opacity-45" />;
+    return sortDir === "asc" ? (
+      <ArrowUp className="size-3 text-brand" />
+    ) : (
+      <ArrowDown className="size-3 text-brand" />
+    );
   };
 
   return (
@@ -132,72 +254,130 @@ export default function SalesLedgerPage() {
               Sales & Invoices (SalesLog)
             </h1>
             <p className="mt-0.5 text-sm text-ink-secondary">
-              Search invoices by number or vehicle plate, reprint 80mm/A4
-              receipts, or void with automatic stock restoration.
+              Defaults to today&apos;s sales — switch dates, sort by date or
+              amount, reprint 80mm/A4 invoices, or export sorted Excel.
             </p>
           </div>
           <button
             type="button"
             onClick={exportExcel}
-            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-subtle"
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line bg-surface px-4 text-xs font-semibold text-ink hover:border-brand hover:text-brand"
           >
             <Download className="size-4" />
-            Export Excel
+            Export Excel ({sortedFiltered.length})
           </button>
         </div>
 
-        {/* Unified Filter Bar */}
-        <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-line bg-surface p-3.5 shadow-2xs">
-          <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search invoice #, vehicle plate, customer, or product..."
-              className="h-9 w-full rounded-lg border border-line bg-surface-subtle pr-3 pl-9 text-xs"
-            />
+        {/* Unified Date Presets, Filter & Sort Bar */}
+        <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-3.5 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "today", label: "Today" },
+                  { id: "yesterday", label: "Yesterday" },
+                  { id: "7d", label: "Last 7 Days" },
+                  { id: "30d", label: "Last 30 Days" },
+                  { id: "month", label: "This Month" },
+                  { id: "all", label: "All Dates" },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => applyPreset(p.id)}
+                  className={cn(
+                    "rounded-md px-3 py-1.5 text-xs font-semibold",
+                    preset === p.id
+                      ? "bg-[#141416] text-white"
+                      : "bg-canvas text-ink-secondary hover:text-ink"
+                  )}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setPreset("custom");
+                  setDateFrom(e.target.value);
+                }}
+                aria-label="From date"
+                className="h-9 rounded-lg border border-line bg-surface-subtle px-2.5 font-mono text-xs"
+              />
+              <span className="text-xs text-ink-muted">to</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => {
+                  setPreset("custom");
+                  setDateTo(e.target.value);
+                }}
+                aria-label="To date"
+                className="h-9 rounded-lg border border-line bg-surface-subtle px-2.5 font-mono text-xs"
+              />
+            </div>
           </div>
 
-          <input
-            type="date"
-            value={dateFrom}
-            onChange={(e) => setDateFrom(e.target.value)}
-            aria-label="From date"
-            className="h-9 rounded-lg border border-line bg-surface-subtle px-2.5 font-mono text-xs"
-          />
-          <span className="text-xs text-ink-muted">to</span>
-          <input
-            type="date"
-            value={dateTo}
-            onChange={(e) => setDateTo(e.target.value)}
-            aria-label="To date"
-            className="h-9 rounded-lg border border-line bg-surface-subtle px-2.5 font-mono text-xs"
-          />
+          <div className="flex flex-wrap items-center gap-2.5 border-t border-line pt-3">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-muted" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search invoice #, vehicle plate, customer, or product..."
+                className="h-9 w-full rounded-lg border border-line bg-surface-subtle pr-3 pl-9 text-xs"
+              />
+            </div>
 
-          <select
-            value={paymentFilter}
-            onChange={(e) => setPaymentFilter(e.target.value)}
-            aria-label="Filter payment method"
-            className="h-9 rounded-lg border border-line bg-surface-subtle px-2.5 text-xs font-semibold"
-          >
-            <option value="ALL">All Payments</option>
-            <option value="cash">Cash</option>
-            <option value="card">Card</option>
-            <option value="bank_transfer">Bank / QR</option>
-            <option value="credit">Credit</option>
-          </select>
+            <select
+              value={`${sortKey}:${sortDir}`}
+              onChange={(e) => {
+                const [k, d] = e.target.value.split(":") as [SortKey, SortDir];
+                setSortKey(k);
+                setSortDir(d);
+              }}
+              aria-label="Sort sales"
+              className="h-9 rounded-lg border border-line bg-surface-subtle px-2.5 text-xs font-semibold text-ink"
+            >
+              <option value="sold_at:desc">Date: Newest First</option>
+              <option value="sold_at:asc">Date: Oldest First</option>
+              <option value="total_amount:desc">Total: High to Low</option>
+              <option value="total_amount:asc">Total: Low to High</option>
+              <option value="gross_profit:desc">Profit: High to Low</option>
+              <option value="invoice_number:desc">Invoice #: Z to A</option>
+              <option value="invoice_number:asc">Invoice #: A to Z</option>
+            </select>
 
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            aria-label="Filter status"
-            className="h-9 rounded-lg border border-line bg-surface-subtle px-2.5 text-xs font-semibold"
-          >
-            <option value="ALL">All Status</option>
-            <option value="completed">Completed</option>
-            <option value="voided">Voided</option>
-          </select>
+            <select
+              value={paymentFilter}
+              onChange={(e) => setPaymentFilter(e.target.value)}
+              aria-label="Filter payment method"
+              className="h-9 rounded-lg border border-line bg-surface-subtle px-2.5 text-xs font-semibold"
+            >
+              <option value="ALL">All Payments</option>
+              <option value="cash">Cash</option>
+              <option value="card">Card</option>
+              <option value="bank_transfer">Bank / QR</option>
+              <option value="credit">Credit</option>
+            </select>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter status"
+              className="h-9 rounded-lg border border-line bg-surface-subtle px-2.5 text-xs font-semibold"
+            >
+              <option value="ALL">All Status</option>
+              <option value="completed">Completed</option>
+              <option value="voided">Voided</option>
+            </select>
+          </div>
         </div>
 
         {/* Compact Summary Strip */}
@@ -228,19 +408,51 @@ export default function SalesLedgerPage() {
           </div>
         </div>
 
-        {/* Invoices Table */}
+        {/* Invoices Table + Pagination */}
         <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-2xs">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-line bg-surface-subtle text-[11px] font-semibold text-ink-secondary">
-                  <th className="px-4 py-3">Invoice #</th>
-                  <th className="px-4 py-3">Date & Cashier</th>
+                  <th className="px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("invoice_number")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      Invoice # <SortIcon col="invoice_number" />
+                    </button>
+                  </th>
+                  <th className="px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("sold_at")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      Date & Cashier <SortIcon col="sold_at" />
+                    </button>
+                  </th>
                   <th className="px-4 py-3">Customer & Vehicle</th>
                   <th className="px-4 py-3">Items</th>
                   <th className="px-4 py-3">Payment</th>
-                  <th className="px-4 py-3 text-right">Total (LKR)</th>
-                  <th className="px-4 py-3 text-right">Profit</th>
+                  <th className="px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("total_amount")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      Total (LKR) <SortIcon col="total_amount" />
+                    </button>
+                  </th>
+                  <th className="px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("gross_profit")}
+                      className="inline-flex items-center gap-1 hover:text-ink"
+                    >
+                      Profit <SortIcon col="gross_profit" />
+                    </button>
+                  </th>
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
@@ -254,17 +466,17 @@ export default function SalesLedgerPage() {
                       Loading invoices...
                     </td>
                   </tr>
-                ) : filtered.length === 0 ? (
+                ) : paginatedRows.length === 0 ? (
                   <tr>
                     <td
                       colSpan={8}
                       className="px-4 py-10 text-center text-ink-muted"
                     >
-                      No invoices found for the selected range.
+                      No invoices found for the selected date range.
                     </td>
                   </tr>
                 ) : (
-                  filtered.map((sale) => (
+                  paginatedRows.map((sale) => (
                     <tr
                       key={sale.id}
                       className={cn(
@@ -302,8 +514,11 @@ export default function SalesLedgerPage() {
                         {(sale.items || []).slice(0, 3).map((it) => (
                           <div key={it.id} className="truncate text-[11px]">
                             <span className="font-mono font-semibold text-ink">
-                              {formatQty(it.quantity, it.is_loose)}
-                              {it.is_loose ? "L" : "x"}
+                              {formatSaleQtyLabel(
+                                it.quantity,
+                                it.is_loose,
+                                it.pack_size
+                              )}
                             </span>{" "}
                             {it.product_name}
                           </div>
@@ -352,6 +567,14 @@ export default function SalesLedgerPage() {
               </tbody>
             </table>
           </div>
+
+          <PaginationBar
+            totalItems={sortedFiltered.length}
+            page={page}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         </div>
       </div>
 
