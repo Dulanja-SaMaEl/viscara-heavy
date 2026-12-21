@@ -10,6 +10,7 @@ import {
   Download,
   Printer,
   Search,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/AppShell";
@@ -51,6 +52,9 @@ export default function SalesLedgerPage() {
   const [pageSize, setPageSize] = useState(20);
 
   const [previewSale, setPreviewSale] = useState<Sale | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const loadSales = useCallback(async () => {
     setLoading(true);
@@ -76,9 +80,10 @@ export default function SalesLedgerPage() {
     loadSales();
   }, [loadSales]);
 
-  // Reset to page 1 when filters or sort order change
+  // Reset to page 1 and clear selection when filters or sort order change
   useEffect(() => {
     setPage(1);
+    setSelectedIds([]);
   }, [dateFrom, dateTo, search, paymentFilter, statusFilter, sortKey, sortDir]);
 
   const applyPreset = (next: Exclude<DatePreset, "custom">) => {
@@ -195,6 +200,90 @@ export default function SalesLedgerPage() {
     }
   };
 
+  const handleDelete = async (sale: Sale) => {
+    const msg =
+      sale.status === "completed"
+        ? `Permanently delete invoice ${sale.invoice_number} (${formatLKR(sale.total_amount)})?\n\nThis will remove the invoice completely and automatically restore deducted stock.`
+        : `Permanently delete ${sale.status} invoice ${sale.invoice_number}?\n\nStock was already restored. This action cannot be undone.`;
+    if (!window.confirm(msg)) return;
+
+    setDeletingId(sale.id);
+    try {
+      const res = await fetch(`/api/sales/${sale.id}`, { method: "DELETE" });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || "Failed to delete invoice");
+      toast.success(
+        d.stock_restored
+          ? `Deleted ${sale.invoice_number} and restored stock`
+          : `Deleted ${sale.invoice_number}`
+      );
+      setSelectedIds((prev) => prev.filter((id) => id !== sale.id));
+      await loadSales();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Delete failed");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    const count = selectedIds.length;
+    if (
+      !window.confirm(
+        `Permanently delete ${count} selected invoice${count > 1 ? "s" : ""}?\n\nStock will be automatically restored for any active (completed) invoices. This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+
+    setBulkDeleting(true);
+    let deleted = 0;
+    let failed = 0;
+    for (const id of selectedIds) {
+      try {
+        const res = await fetch(`/api/sales/${id}`, { method: "DELETE" });
+        if (res.ok) deleted++;
+        else failed++;
+      } catch {
+        failed++;
+      }
+    }
+    setBulkDeleting(false);
+    setSelectedIds([]);
+    if (deleted > 0) {
+      toast.success(
+        `Deleted ${deleted} invoice${deleted > 1 ? "s" : ""}${failed > 0 ? ` (${failed} failed)` : ""}`
+      );
+    } else if (failed > 0) {
+      toast.error("Failed to delete selected invoices");
+    }
+    await loadSales();
+  };
+
+  const allPageSelected =
+    paginatedRows.length > 0 &&
+    paginatedRows.every((s) => selectedIds.includes(s.id));
+
+  const toggleSelectAllPage = () => {
+    if (allPageSelected) {
+      const pageIds = new Set(paginatedRows.map((s) => s.id));
+      setSelectedIds((prev) => prev.filter((id) => !pageIds.has(id)));
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        paginatedRows.forEach((s) => next.add(s.id));
+        return Array.from(next);
+      });
+    }
+  };
+
+  const toggleSelectOne = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
   const exportExcel = () => {
     if (sortedFiltered.length === 0) {
       toast.error("No sales in the active date filter to export");
@@ -258,14 +347,29 @@ export default function SalesLedgerPage() {
               amount, reprint 80mm/A4 invoices, or export sorted Excel.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={exportExcel}
-            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line bg-surface px-4 text-xs font-semibold text-ink hover:border-brand hover:text-brand"
-          >
-            <Download className="size-4" />
-            Export Excel ({sortedFiltered.length})
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedIds.length > 0 && (
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={handleBulkDelete}
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-danger bg-danger px-4 text-xs font-bold text-white hover:opacity-90 disabled:opacity-50"
+              >
+                <Trash2 className="size-4" />
+                {bulkDeleting
+                  ? "Deleting..."
+                  : `Delete Selected (${selectedIds.length})`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={exportExcel}
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line bg-surface px-4 text-xs font-semibold text-ink hover:border-brand hover:text-brand"
+            >
+              <Download className="size-4" />
+              Export Excel ({sortedFiltered.length})
+            </button>
+          </div>
         </div>
 
         {/* Unified Date Presets, Filter & Sort Bar */}
@@ -414,6 +518,15 @@ export default function SalesLedgerPage() {
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-line bg-surface-subtle text-[11px] font-semibold text-ink-secondary">
+                  <th className="w-10 px-3 py-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allPageSelected}
+                      onChange={toggleSelectAllPage}
+                      aria-label="Select all invoices on this page"
+                      className="size-3.5 cursor-pointer rounded border-line accent-brand"
+                    />
+                  </th>
                   <th className="px-4 py-3">
                     <button
                       type="button"
@@ -460,7 +573,7 @@ export default function SalesLedgerPage() {
                 {loading ? (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={9}
                       className="px-4 py-10 text-center text-ink-muted"
                     >
                       Loading invoices...
@@ -469,7 +582,7 @@ export default function SalesLedgerPage() {
                 ) : paginatedRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={9}
                       className="px-4 py-10 text-center text-ink-muted"
                     >
                       No invoices found for the selected date range.
@@ -481,9 +594,19 @@ export default function SalesLedgerPage() {
                       key={sale.id}
                       className={cn(
                         "hover:bg-surface-subtle/60",
-                        sale.status !== "completed" && "opacity-60"
+                        sale.status !== "completed" && "opacity-60",
+                        selectedIds.includes(sale.id) && "bg-danger-soft/25"
                       )}
                     >
+                      <td className="w-10 px-3 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(sale.id)}
+                          onChange={() => toggleSelectOne(sale.id)}
+                          aria-label={`Select invoice ${sale.invoice_number}`}
+                          className="size-3.5 cursor-pointer rounded border-line accent-brand"
+                        />
+                      </td>
                       <td className="px-4 py-3">
                         <div className="font-mono font-bold text-ink">
                           {sale.invoice_number}
@@ -552,13 +675,23 @@ export default function SalesLedgerPage() {
                             <button
                               type="button"
                               onClick={() => handleVoid(sale)}
-                              className="inline-flex h-8 items-center gap-1 rounded-md border border-line bg-white px-2 text-[11px] font-semibold text-danger hover:border-danger hover:bg-danger-soft"
-                              title="Void invoice & restore stock"
+                              className="inline-flex h-8 items-center gap-1 rounded-md border border-line bg-white px-2 text-[11px] font-semibold text-brand hover:border-brand hover:bg-brand-soft/40"
+                              title="Void invoice & restore stock (keeps voided record)"
                             >
                               <Ban className="size-3.5" />
                               Void
                             </button>
                           )}
+                          <button
+                            type="button"
+                            disabled={deletingId === sale.id}
+                            onClick={() => handleDelete(sale)}
+                            className="inline-flex h-8 items-center gap-1 rounded-md border border-line bg-white px-2 text-[11px] font-semibold text-danger hover:border-danger hover:bg-danger-soft disabled:opacity-50"
+                            title="Permanently delete invoice (restores stock if completed)"
+                          >
+                            <Trash2 className="size-3.5" />
+                            Delete
+                          </button>
                         </div>
                       </td>
                     </tr>

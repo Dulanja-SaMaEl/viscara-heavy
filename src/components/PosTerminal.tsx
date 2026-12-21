@@ -35,13 +35,12 @@ interface CartLine {
   product: Product;
   quantity: number;
   unitPrice: number;
-  baseUnitPrice: number;
   discount: number;
   mlMode: boolean;
   mlInput: string;
   cashInput: string;
   totalInput: string;
-  isCustomTotal: boolean;
+  customTotal: number | null;
 }
 
 const ML_PRESETS = [
@@ -63,32 +62,14 @@ function formatEditableAmount(n: number): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
 }
 
-/**
- * Computes exact { unitPrice, discount } so round(quantity * unitPrice - discount, 2)
- * equals targetTotal to the exact cent in both Supabase RPC and Local Store.
- */
-function resolveLinePricing(
-  quantity: number,
-  targetTotal: number
-): { unitPrice: number; discount: number } {
-  const safeQty = Math.max(0.001, Number(quantity.toFixed(3)));
-  const safeTotal = Math.max(0, Number(targetTotal.toFixed(2)));
-  if (safeTotal === 0) return { unitPrice: 0, discount: 0 };
-
-  const targetCents = Math.round(safeTotal * 100);
-  const rawUnit = safeTotal / safeQty;
-  const unitRound = Math.round(rawUnit * 100) / 100;
-  if (Math.round(safeQty * unitRound * 100) === targetCents) {
-    return { unitPrice: unitRound, discount: 0 };
+function getEffectiveLineTotal(line: CartLine): number {
+  if (line.customTotal !== null) {
+    return Math.max(0, Number(line.customTotal.toFixed(2)));
   }
-
-  const unitCeil = Math.ceil(rawUnit * 100) / 100;
-  const gross = Number((safeQty * unitCeil).toFixed(2));
-  const diff = Number((gross - safeTotal).toFixed(2));
-  if (diff >= 0) {
-    return { unitPrice: unitCeil, discount: diff };
-  }
-  return { unitPrice: unitRound, discount: 0 };
+  return Math.max(
+    0,
+    Number((line.quantity * line.unitPrice - line.discount).toFixed(2))
+  );
 }
 
 export function PosTerminal() {
@@ -217,16 +198,17 @@ export function PosTerminal() {
         const current = next[idx];
         const step = product.is_loose ? 0.5 : 1;
         const nextQty = Number((current.quantity + step).toFixed(3));
-        const rate = current.baseUnitPrice;
-        const nextTotal = Math.max(0, nextQty * rate - current.discount);
+        const nextTotal = Math.max(
+          0,
+          nextQty * current.unitPrice - current.discount
+        );
         next[idx] = {
           ...current,
           quantity: nextQty,
-          unitPrice: rate,
           mlInput: String(Math.round(nextQty * baseMl)),
           cashInput: "",
           totalInput: formatEditableAmount(nextTotal),
-          isCustomTotal: false,
+          customTotal: null,
         };
         return next;
       }
@@ -236,13 +218,12 @@ export function PosTerminal() {
           product,
           quantity: 1,
           unitPrice: product.selling_price,
-          baseUnitPrice: product.selling_price,
           discount: 0,
           mlMode: product.is_loose,
           mlInput: String(baseMl),
           cashInput: "",
           totalInput: formatEditableAmount(product.selling_price),
-          isCustomTotal: false,
+          customTotal: null,
         },
       ];
     });
@@ -258,18 +239,14 @@ export function PosTerminal() {
         if (l.product.id !== productId) return l;
         const nextQty = Number(qty.toFixed(3));
         const baseMl = parsePackVolumeMl(l.product.pack_size);
-        const rate = l.baseUnitPrice;
-        const nextDisc = l.isCustomTotal ? 0 : l.discount;
-        const nextTotal = Math.max(0, nextQty * rate - nextDisc);
+        const nextTotal = Math.max(0, nextQty * l.unitPrice - l.discount);
         return {
           ...l,
           quantity: nextQty,
-          unitPrice: rate,
-          discount: nextDisc,
           mlInput: String(Math.round(nextQty * baseMl)),
           cashInput: "",
           totalInput: formatEditableAmount(nextTotal),
-          isCustomTotal: false,
+          customTotal: null,
         };
       })
     );
@@ -285,24 +262,21 @@ export function PosTerminal() {
           return { ...l, mlInput: rawMl };
         }
         const nextQty = Math.max(0.001, Number((mlNum / baseMl).toFixed(3)));
-        const rate = l.baseUnitPrice;
-        const nextDisc = l.isCustomTotal ? 0 : l.discount;
-        const nextTotal = Math.max(0, nextQty * rate - nextDisc);
+        const nextTotal = Math.max(0, nextQty * l.unitPrice - l.discount);
         return {
           ...l,
           mlInput: rawMl,
           quantity: nextQty,
-          unitPrice: rate,
-          discount: nextDisc,
           cashInput: "",
           totalInput: formatEditableAmount(nextTotal),
-          isCustomTotal: false,
+          customTotal: null,
         };
       })
     );
   };
 
-  // Pour by Cash Amount (e.g. "Give Rs. 300 worth") -> auto-calculates exact ml AND locks exact cash price
+  // Pour by Cash Amount (e.g. "Give Rs. 300 worth") -> auto-calculates exact ml
+  // while keeping the 1L / pack selling price (unitPrice) completely UNCHANGED!
   const updateLineByCash = (productId: string, rawCash: string) => {
     setCart((prev) =>
       prev.map((l) => {
@@ -311,30 +285,27 @@ export function PosTerminal() {
         if (!Number.isFinite(cashNum) || cashNum <= 0) {
           return { ...l, cashInput: rawCash };
         }
-        const rate =
-          l.baseUnitPrice > 0 ? l.baseUnitPrice : l.product.selling_price;
+        const rate = l.unitPrice > 0 ? l.unitPrice : l.product.selling_price;
         const baseMl = parsePackVolumeMl(l.product.pack_size);
         if (rate <= 0) {
           return { ...l, cashInput: rawCash };
         }
         const calcMl = Math.max(1, Math.round((cashNum / rate) * baseMl));
         const nextQty = Math.max(0.001, Number((calcMl / baseMl).toFixed(3)));
-        const resolved = resolveLinePricing(nextQty, cashNum);
         return {
           ...l,
           quantity: nextQty,
           mlInput: String(calcMl),
           cashInput: rawCash,
-          unitPrice: resolved.unitPrice,
-          discount: resolved.discount,
+          discount: 0,
           totalInput: formatEditableAmount(cashNum),
-          isCustomTotal: true,
+          customTotal: Number(cashNum.toFixed(2)),
         };
       })
     );
   };
 
-  // Directly edit the line Cash Amount (Rs.) while keeping the current ml / Qty untouched
+  // Directly edit the line Cash Amount (Rs.) while keeping BOTH ml/Qty AND 1L selling price UNCHANGED
   const updateLineTotal = (productId: string, rawTotal: string) => {
     setCart((prev) =>
       prev.map((l) => {
@@ -346,14 +317,12 @@ export function PosTerminal() {
         if (!Number.isFinite(target) || target < 0) {
           return { ...l, totalInput: rawTotal };
         }
-        const resolved = resolveLinePricing(l.quantity, target);
         return {
           ...l,
           totalInput: rawTotal,
-          unitPrice: resolved.unitPrice,
-          discount: resolved.discount,
+          discount: 0,
           cashInput: "",
-          isCustomTotal: true,
+          customTotal: Number(target.toFixed(2)),
         };
       })
     );
@@ -368,11 +337,10 @@ export function PosTerminal() {
         return {
           ...l,
           unitPrice: stdRate,
-          baseUnitPrice: stdRate,
           discount: 0,
           cashInput: "",
           totalInput: formatEditableAmount(nextTotal),
-          isCustomTotal: false,
+          customTotal: null,
         };
       })
     );
@@ -397,16 +365,13 @@ export function PosTerminal() {
     setCart((prev) =>
       prev.map((l) => {
         if (l.product.id !== productId) return l;
-        const nextDisc = l.isCustomTotal ? 0 : l.discount;
-        const nextTotal = Math.max(0, l.quantity * safeRate - nextDisc);
+        const nextTotal = Math.max(0, l.quantity * safeRate - l.discount);
         return {
           ...l,
           unitPrice: safeRate,
-          baseUnitPrice: safeRate,
-          discount: nextDisc,
           cashInput: "",
           totalInput: formatEditableAmount(nextTotal),
-          isCustomTotal: false,
+          customTotal: null,
         };
       })
     );
@@ -422,7 +387,7 @@ export function PosTerminal() {
           ...l,
           discount: safeDisc,
           totalInput: formatEditableAmount(nextTotal),
-          isCustomTotal: false,
+          customTotal: null,
         };
       })
     );
@@ -452,10 +417,7 @@ export function PosTerminal() {
     let subtotal = 0;
     let totalCost = 0;
     for (const line of cart) {
-      const lt = Math.max(
-        0,
-        Number((line.quantity * line.unitPrice - line.discount).toFixed(2))
-      );
+      const lt = getEffectiveLineTotal(line);
       subtotal += lt;
       totalCost += line.quantity * line.product.purchase_price;
     }
@@ -518,12 +480,22 @@ export function PosTerminal() {
               : totals.grandTotal,
           cashier_name: cashierName.trim() || "Counter 1",
           notes: notes.trim() || null,
-          items: cart.map((line) => ({
-            product_id: line.product.id,
-            quantity: line.quantity,
-            unit_price: line.unitPrice,
-            discount_amount: line.discount,
-          })),
+          items: cart.map((line) => {
+            const effectiveDiscount =
+              line.customTotal !== null
+                ? Number(
+                    (line.quantity * line.unitPrice - line.customTotal).toFixed(
+                      2
+                    )
+                  )
+                : line.discount;
+            return {
+              product_id: line.product.id,
+              quantity: line.quantity,
+              unit_price: line.unitPrice,
+              discount_amount: effectiveDiscount,
+            };
+          }),
         }),
       });
       const data = await res.json();
@@ -872,12 +844,7 @@ export function PosTerminal() {
             ) : (
               <div className="flex flex-col gap-2.5">
                 {cart.map((line) => {
-                  const lineTotal = Math.max(
-                    0,
-                    Number(
-                      (line.quantity * line.unitPrice - line.discount).toFixed(2)
-                    )
-                  );
+                  const lineTotal = getEffectiveLineTotal(line);
                   const belowFloor =
                     line.product.min_selling_price !== null &&
                     line.unitPrice < line.product.min_selling_price;
@@ -1143,12 +1110,12 @@ export function PosTerminal() {
                             title="Editable line cash amount (Rs.) — change to any custom price while keeping ml/Qty"
                             className={cn(
                               "h-7 w-[78px] rounded border px-1.5 text-right font-mono text-xs font-extrabold tabular-nums focus:bg-white",
-                              line.isCustomTotal
+                              line.customTotal !== null
                                 ? "border-brand bg-brand-soft/40 text-brand"
                                 : "border-line-strong bg-white text-ink hover:border-brand"
                             )}
                           />
-                          {line.isCustomTotal && (
+                          {line.customTotal !== null && (
                             <button
                               type="button"
                               onClick={() => resetLinePricing(line.product.id)}

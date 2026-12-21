@@ -650,6 +650,99 @@ export async function voidSale(id: string, reason = "Voided at counter"): Promis
   return sale;
 }
 
+export async function deleteSale(id: string): Promise<{
+  id: string;
+  invoice_number: string;
+  total_amount: number;
+  status: string;
+  stock_restored: boolean;
+}> {
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseServerClient();
+    const sale = await getSaleById(id);
+    if (!sale) throw new Error("Invoice not found");
+
+    let stockRestored = false;
+    // If the invoice was still active (completed), atomically restore stock & customer credit first
+    if (sale.status === "completed") {
+      const { error: voidErr } = await sb.rpc("void_sale_transaction", {
+        p_sale_id: id,
+        p_reason: "Deleted invoice",
+      });
+      if (voidErr) throw new Error(voidErr.message);
+      stockRestored = true;
+    }
+
+    // Remove stock movement rows associated with this deleted/sample invoice
+    await sb
+      .from("stock_movements")
+      .delete()
+      .eq("reference_id", sale.invoice_number);
+
+    // Permanently delete the invoice (sale_items cascade-delete via FK)
+    const { error: delErr } = await sb.from("sales").delete().eq("id", id);
+    if (delErr) throw new Error(delErr.message);
+
+    return {
+      id: sale.id,
+      invoice_number: sale.invoice_number,
+      total_amount: sale.total_amount,
+      status: sale.status,
+      stock_restored: stockRestored,
+    };
+  }
+
+  const db = readLocalDb();
+  const idx = db.sales.findIndex((s) => s.id === id);
+  if (idx === -1) throw new Error("Invoice not found");
+  const sale = db.sales[idx];
+  const now = new Date().toISOString();
+  let stockRestored = false;
+
+  if (sale.status === "completed") {
+    for (const item of sale.items || []) {
+      if (!item.product_id) continue;
+      const prod = db.products.find((p) => p.id === item.product_id);
+      if (!prod) continue;
+      const parentProd = prod.stock_parent_id
+        ? db.products.find((p) => p.id === prod.stock_parent_id) || null
+        : null;
+      const stockTarget = parentProd || prod;
+      const restoreQty = parentProd
+        ? Number((item.quantity * Number(prod.stock_deduct_multiplier || 1)).toFixed(3))
+        : item.quantity;
+      stockTarget.current_stock = Number(
+        (stockTarget.current_stock + restoreQty).toFixed(3)
+      );
+      stockTarget.updated_at = now;
+    }
+    if (sale.payment_method === "credit" && sale.customer_id) {
+      const cust = db.customers.find((c) => c.id === sale.customer_id);
+      if (cust) {
+        cust.credit_balance = Math.max(
+          0,
+          Number((cust.credit_balance - sale.total_amount).toFixed(2))
+        );
+      }
+    }
+    stockRestored = true;
+  }
+
+  db.stock_movements = db.stock_movements.filter(
+    (m) => m.reference_id !== sale.invoice_number
+  );
+  db.sales.splice(idx, 1);
+  writeLocalDb(db);
+
+  return {
+    id: sale.id,
+    invoice_number: sale.invoice_number,
+    total_amount: sale.total_amount,
+    status: sale.status,
+    stock_restored: stockRestored,
+  };
+}
+
 // ============================================================================
 // PURCHASES / GRN
 // ============================================================================

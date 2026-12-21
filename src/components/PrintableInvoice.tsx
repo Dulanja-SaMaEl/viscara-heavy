@@ -97,13 +97,18 @@ export function ThermalReceiptView({
             </div>
             <div className="mt-0.5 flex justify-between text-[11.5px] font-bold">
               <span>
-                {formatSaleQtyLabel(item.quantity, item.is_loose, item.pack_size)}{" "}
-                {item.unit_price.toLocaleString("en-LK", {
-                  minimumFractionDigits: 2,
-                })}
-                {item.discount_amount >= 1
-                  ? ` (-${item.discount_amount.toFixed(0)})`
-                  : ""}
+                {formatSaleQtyLabel(item.quantity, item.is_loose, item.pack_size)}
+                {!item.is_loose && (
+                  <>
+                    {" "}
+                    {item.unit_price.toLocaleString("en-LK", {
+                      minimumFractionDigits: 2,
+                    })}
+                    {item.discount_amount >= 1
+                      ? ` (-${item.discount_amount.toFixed(0)})`
+                      : ""}
+                  </>
+                )}
               </span>
               <span className="font-extrabold">
                 {item.line_total.toLocaleString("en-LK", {
@@ -184,7 +189,11 @@ export function A4InvoiceView({
 }) {
   const sym = settings.currency_symbol || "Rs.";
   const items = sale.items || [];
-  const totalLineDiscounts = items.reduce((s, i) => s + i.discount_amount, 0);
+  const totalLineDiscounts = items.some(
+    (i) => !i.is_loose && i.discount_amount >= 1
+  )
+    ? 1
+    : 0;
 
   return (
     <div className="mx-auto w-full max-w-[794px] bg-white p-8 text-[#141416] print:max-w-none print:p-4">
@@ -317,13 +326,15 @@ export function A4InvoiceView({
                   ).replace(/ x$/, "")}
                 </td>
                 <td className="px-3 py-2.5 text-right font-mono">
-                  {item.unit_price.toLocaleString("en-LK", {
-                    minimumFractionDigits: 2,
-                  })}
+                  {item.is_loose
+                    ? "—"
+                    : item.unit_price.toLocaleString("en-LK", {
+                        minimumFractionDigits: 2,
+                      })}
                 </td>
                 {totalLineDiscounts > 0 && (
                   <td className="px-3 py-2.5 text-right font-mono text-red-600">
-                    {item.discount_amount > 0
+                    {!item.is_loose && item.discount_amount >= 1
                       ? `-${item.discount_amount.toFixed(2)}`
                       : "—"}
                   </td>

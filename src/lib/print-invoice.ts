@@ -36,17 +36,21 @@ function buildThermalHtml(sale: Sale, settings: ShopSettings): string {
         minimumFractionDigits: 2,
       });
       const discStr =
-        item.discount_amount >= 1
+        !item.is_loose && item.discount_amount >= 1
           ? ` (Disc -${item.discount_amount.toFixed(0)})`
           : "";
       const totalStr = item.line_total.toLocaleString("en-LK", {
         minimumFractionDigits: 2,
       });
+      // For loose oils, print ONLY the poured ml/L amount — never print the 1L unit price
+      const leftMeta = item.is_loose
+        ? esc(qtyStr)
+        : `${esc(qtyStr)} ${esc(rateStr)}${esc(discStr)}`;
       return `
         <div class="item">
           <div class="item-name">${esc(item.product_name)}</div>
           <div class="row item-meta">
-            <span>${esc(qtyStr)} ${esc(rateStr)}${esc(discStr)}</span>
+            <span>${leftMeta}</span>
             <span class="amt">${esc(totalStr)}</span>
           </div>
         </div>
@@ -121,7 +125,7 @@ function buildThermalHtml(sale: Sale, settings: ShopSettings): string {
 function buildA4Html(sale: Sale, settings: ShopSettings): string {
   const sym = settings.currency_symbol || "Rs.";
   const items = sale.items || [];
-  const hasLineDisc = items.some((i) => i.discount_amount > 0);
+  const hasLineDisc = items.some((i) => !i.is_loose && i.discount_amount >= 1);
 
   const rowsHtml = items
     .map(
@@ -135,8 +139,8 @@ function buildA4Html(sale: Sale, settings: ShopSettings): string {
         </td>
         <td>${esc(item.pack_size)}${item.viscosity_grade ? ` · ${esc(item.viscosity_grade)}` : ""}</td>
         <td class="num mono bold">${esc(formatSaleQtyLabel(item.quantity, item.is_loose, item.pack_size).replace(/ x$/, ""))}</td>
-        <td class="num mono">${esc(item.unit_price.toLocaleString("en-LK", { minimumFractionDigits: 2 }))}</td>
-        ${hasLineDisc ? `<td class="num mono">${item.discount_amount > 0 ? `-${item.discount_amount.toFixed(2)}` : "—"}</td>` : ""}
+        <td class="num mono">${item.is_loose ? "—" : esc(item.unit_price.toLocaleString("en-LK", { minimumFractionDigits: 2 }))}</td>
+        ${hasLineDisc ? `<td class="num mono">${!item.is_loose && item.discount_amount >= 1 ? `-${item.discount_amount.toFixed(2)}` : "—"}</td>` : ""}
         <td class="num mono bold">${esc(item.line_total.toLocaleString("en-LK", { minimumFractionDigits: 2 }))}</td>
       </tr>
     `

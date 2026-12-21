@@ -27,7 +27,9 @@ const saleSchema = z.object({
         product_id: z.string().min(1),
         quantity: z.coerce.number().positive(),
         unit_price: z.coerce.number().min(0),
-        discount_amount: z.coerce.number().min(0).default(0),
+        // Can be negative when a custom line cash amount exceeds qty * catalog rate
+        // while preserving the original 1L / pack unit_price
+        discount_amount: z.coerce.number().default(0),
       })
     )
     .min(1, "Add at least one item to checkout"),
