@@ -2,7 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { ExternalLink, FileText, Printer, Receipt, X } from "lucide-react";
-import { cn, formatDateTime, formatLKR, formatQty } from "@/lib/format";
+import {
+  cn,
+  formatDateTime,
+  formatLKR,
+  formatSaleQtyLabel,
+} from "@/lib/format";
 import { printInvoiceDocument } from "@/lib/print-invoice";
 import type { Sale, ShopSettings } from "@/types/pos";
 
@@ -92,8 +97,7 @@ export function ThermalReceiptView({
             </div>
             <div className="mt-0.5 flex justify-between text-[11.5px] font-bold">
               <span>
-                {formatQty(item.quantity, item.is_loose)}
-                {item.is_loose ? "L" : " x"}{" "}
+                {formatSaleQtyLabel(item.quantity, item.is_loose, item.pack_size)}{" "}
                 {item.unit_price.toLocaleString("en-LK", {
                   minimumFractionDigits: 2,
                 })}
@@ -306,8 +310,11 @@ export function A4InvoiceView({
                   {item.viscosity_grade ? ` · ${item.viscosity_grade}` : ""}
                 </td>
                 <td className="px-3 py-2.5 text-right font-mono font-medium">
-                  {formatQty(item.quantity, item.is_loose)}
-                  {item.is_loose ? " L" : ""}
+                  {formatSaleQtyLabel(
+                    item.quantity,
+                    item.is_loose,
+                    item.pack_size
+                  ).replace(/ x$/, "")}
                 </td>
                 <td className="px-3 py-2.5 text-right font-mono">
                   {item.unit_price.toLocaleString("en-LK", {

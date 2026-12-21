@@ -26,10 +26,45 @@ export function formatLKRCompact(amount: number | null | undefined): string {
   return `${sign}Rs. ${abs.toFixed(0)}`;
 }
 
-export function formatQty(qty: number, isLoose?: boolean): string {
+export function formatQty(qty: number, _isLoose?: boolean): string {
   const n = Number(qty ?? 0);
   if (Number.isInteger(n)) return String(n);
-  return isLoose ? n.toFixed(2).replace(/\.?0+$/, "") : n.toFixed(2);
+  return n.toFixed(3).replace(/\.?0+$/, "");
+}
+
+export function parsePackVolumeMl(packSize: string | null | undefined): number {
+  if (!packSize) return 1000;
+  const s = packSize.toUpperCase();
+  const mlMatch = s.match(/(\d+(?:\.\d+)?)\s*ML/);
+  if (mlMatch) return Math.max(1, Math.round(parseFloat(mlMatch[1])));
+  const lMatch = s.match(/(\d+(?:\.\d+)?)\s*L/);
+  if (lMatch) return Math.max(1, Math.round(parseFloat(lMatch[1]) * 1000));
+  const kgMatch = s.match(/(\d+(?:\.\d+)?)\s*KG/);
+  if (kgMatch) return Math.max(1, Math.round(parseFloat(kgMatch[1]) * 1000));
+  const gMatch = s.match(/(\d+(?:\.\d+)?)\s*G\b/);
+  if (gMatch) return Math.max(1, Math.round(parseFloat(gMatch[1])));
+  return 1000;
+}
+
+export function formatSaleQtyLabel(
+  qty: number,
+  isLoose?: boolean,
+  packSize?: string | null
+): string {
+  const n = Number(qty ?? 0);
+  if (isLoose) {
+    if (n > 0 && n < 1) {
+      return `${Math.round(n * 1000)}ml`;
+    }
+    return `${formatQty(n, true)}L`;
+  }
+  if (!Number.isInteger(n) && n > 0) {
+    const baseMl = parsePackVolumeMl(packSize);
+    const ml = Math.round(n * baseMl);
+    const isWeight = /\b(KG|G)\b/i.test(packSize || "");
+    return isWeight ? `${ml}g` : `${ml}ml`;
+  }
+  return `${formatQty(n, false)} x`;
 }
 
 export function calcMarkupPct(purchase: number, selling: number): number {

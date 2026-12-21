@@ -1,4 +1,8 @@
-import { formatDateTime, formatLKR, formatQty } from "@/lib/format";
+import {
+  formatDateTime,
+  formatLKR,
+  formatSaleQtyLabel,
+} from "@/lib/format";
 import type { Sale, ShopSettings } from "@/types/pos";
 
 const PAYMENT_LABELS: Record<string, string> = {
@@ -23,7 +27,11 @@ function buildThermalHtml(sale: Sale, settings: ShopSettings): string {
 
   const itemsHtml = items
     .map((item) => {
-      const qtyStr = `${formatQty(item.quantity, item.is_loose)}${item.is_loose ? "L" : " x"}`;
+      const qtyStr = formatSaleQtyLabel(
+        item.quantity,
+        item.is_loose,
+        item.pack_size
+      );
       const rateStr = item.unit_price.toLocaleString("en-LK", {
         minimumFractionDigits: 2,
       });
@@ -126,7 +134,7 @@ function buildA4Html(sale: Sale, settings: ShopSettings): string {
           <div class="sub-line">${esc(item.brand)} · ${esc(item.category)}</div>
         </td>
         <td>${esc(item.pack_size)}${item.viscosity_grade ? ` · ${esc(item.viscosity_grade)}` : ""}</td>
-        <td class="num mono bold">${esc(formatQty(item.quantity, item.is_loose))}${item.is_loose ? " L" : ""}</td>
+        <td class="num mono bold">${esc(formatSaleQtyLabel(item.quantity, item.is_loose, item.pack_size).replace(/ x$/, ""))}</td>
         <td class="num mono">${esc(item.unit_price.toLocaleString("en-LK", { minimumFractionDigits: 2 }))}</td>
         ${hasLineDisc ? `<td class="num mono">${item.discount_amount > 0 ? `-${item.discount_amount.toFixed(2)}` : "—"}</td>` : ""}
         <td class="num mono bold">${esc(item.line_total.toLocaleString("en-LK", { minimumFractionDigits: 2 }))}</td>

@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { InvoicePrintModal } from "@/components/PrintableInvoice";
-import { cn, formatLKR, formatQty } from "@/lib/format";
+import { cn, formatLKR, formatQty, parsePackVolumeMl } from "@/lib/format";
 import {
   PRODUCT_CATEGORIES,
   type Customer,
@@ -35,9 +35,21 @@ interface CartLine {
   quantity: number;
   unitPrice: number;
   discount: number;
+  mlMode: boolean;
+  mlInput: string;
 }
 
-const LOOSE_PRESETS = [0.5, 1, 1.5, 2, 3, 5];
+const ML_PRESETS = [
+  { label: "100ml", ml: 100 },
+  { label: "180ml", ml: 180 },
+  { label: "250ml", ml: 250 },
+  { label: "375ml", ml: 375 },
+  { label: "500ml", ml: 500 },
+  { label: "750ml", ml: 750 },
+  { label: "1L", ml: 1000 },
+  { label: "1.5L", ml: 1500 },
+  { label: "2L", ml: 2000 },
+];
 
 export function PosTerminal() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -157,14 +169,17 @@ export function PosTerminal() {
   }, [activeProducts, category, brandFilter, looseOnly, bageKalaOnly, search]);
 
   const addToCart = (product: Product) => {
+    const baseMl = parsePackVolumeMl(product.pack_size);
     setCart((prev) => {
       const idx = prev.findIndex((line) => line.product.id === product.id);
       if (idx !== -1) {
         const next = [...prev];
         const step = product.is_loose ? 0.5 : 1;
+        const nextQty = Number((next[idx].quantity + step).toFixed(3));
         next[idx] = {
           ...next[idx],
-          quantity: Number((next[idx].quantity + step).toFixed(2)),
+          quantity: nextQty,
+          mlInput: String(Math.round(nextQty * baseMl)),
         };
         return next;
       }
@@ -175,6 +190,8 @@ export function PosTerminal() {
           quantity: 1,
           unitPrice: product.selling_price,
           discount: 0,
+          mlMode: product.is_loose,
+          mlInput: String(baseMl),
         },
       ];
     });
@@ -186,11 +203,49 @@ export function PosTerminal() {
       return;
     }
     setCart((prev) =>
-      prev.map((l) =>
-        l.product.id === productId
-          ? { ...l, quantity: Number(qty.toFixed(3)) }
-          : l
-      )
+      prev.map((l) => {
+        if (l.product.id !== productId) return l;
+        const nextQty = Number(qty.toFixed(3));
+        const baseMl = parsePackVolumeMl(l.product.pack_size);
+        return {
+          ...l,
+          quantity: nextQty,
+          mlInput: String(Math.round(nextQty * baseMl)),
+        };
+      })
+    );
+  };
+
+  const updateLineMl = (productId: string, rawMl: string) => {
+    setCart((prev) =>
+      prev.map((l) => {
+        if (l.product.id !== productId) return l;
+        const mlNum = parseFloat(rawMl);
+        const baseMl = parsePackVolumeMl(l.product.pack_size);
+        if (!Number.isFinite(mlNum) || mlNum <= 0) {
+          return { ...l, mlInput: rawMl };
+        }
+        const nextQty = Math.max(0.001, Number((mlNum / baseMl).toFixed(3)));
+        return {
+          ...l,
+          mlInput: rawMl,
+          quantity: nextQty,
+        };
+      })
+    );
+  };
+
+  const toggleLineMlMode = (productId: string) => {
+    setCart((prev) =>
+      prev.map((l) => {
+        if (l.product.id !== productId) return l;
+        const baseMl = parsePackVolumeMl(l.product.pack_size);
+        return {
+          ...l,
+          mlMode: !l.mlMode,
+          mlInput: String(Math.round(l.quantity * baseMl)),
+        };
+      })
     );
   };
 
@@ -691,36 +746,90 @@ export function PosTerminal() {
                             )}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => removeLine(line.product.id)}
-                          className="rounded p-1 text-ink-muted hover:bg-danger-soft hover:text-danger"
-                          aria-label={`Remove ${line.product.name}`}
-                        >
-                          <Trash2 className="size-3.5" />
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleLineMlMode(line.product.id)}
+                            className={cn(
+                              "rounded px-1.5 py-0.5 font-mono text-[10px] font-bold",
+                              line.mlMode
+                                ? "bg-brand text-white"
+                                : "border border-line bg-white text-ink-secondary hover:border-brand hover:text-brand"
+                            )}
+                            title="Adjust by exact ml amount"
+                          >
+                            ml
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeLine(line.product.id)}
+                            className="rounded p-1 text-ink-muted hover:bg-danger-soft hover:text-danger"
+                            aria-label={`Remove ${line.product.name}`}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        </div>
                       </div>
 
-                      {/* Loose oil quick liter chips */}
-                      {line.product.is_loose && (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {LOOSE_PRESETS.map((preset) => (
-                            <button
-                              key={preset}
-                              type="button"
-                              onClick={() =>
-                                updateLineQty(line.product.id, preset)
-                              }
-                              className={cn(
-                                "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold",
-                                line.quantity === preset
-                                  ? "bg-brand text-white"
-                                  : "border border-line bg-white text-ink-secondary hover:border-brand"
-                              )}
-                            >
-                              {preset}L
-                            </button>
-                          ))}
+                      {/* Universal ml adjustment panel (auto-open for loose oils, 1-click ml toggle for ANY product) */}
+                      {line.mlMode && (
+                        <div className="mt-2 rounded-md border border-line bg-white p-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <label className="font-mono text-[10px] font-bold text-ink-secondary">
+                                Custom ml:
+                              </label>
+                              <input
+                                type="number"
+                                min="1"
+                                step="10"
+                                value={line.mlInput}
+                                onChange={(e) =>
+                                  updateLineMl(line.product.id, e.target.value)
+                                }
+                                placeholder="e.g. 350"
+                                aria-label="Custom ml amount"
+                                className="h-7 w-20 rounded border border-brand/50 bg-surface-subtle px-2 text-right font-mono text-xs font-bold text-ink tabular-nums focus:border-brand focus:bg-white"
+                              />
+                              <span className="font-mono text-[10px] font-semibold text-ink-muted">
+                                ml
+                              </span>
+                            </div>
+                            <span className="font-mono text-[10px] text-ink-muted tabular-nums">
+                              = {formatQty(line.quantity, true)}{" "}
+                              {line.product.is_loose ? "L" : `× ${line.product.pack_size}`}
+                            </span>
+                          </div>
+
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {ML_PRESETS.map((preset) => {
+                              const activeMl =
+                                Math.round(
+                                  line.quantity *
+                                    parsePackVolumeMl(line.product.pack_size)
+                                ) === preset.ml;
+                              return (
+                                <button
+                                  key={preset.ml}
+                                  type="button"
+                                  onClick={() =>
+                                    updateLineMl(
+                                      line.product.id,
+                                      String(preset.ml)
+                                    )
+                                  }
+                                  className={cn(
+                                    "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                                    activeMl
+                                      ? "bg-brand text-white"
+                                      : "border border-line bg-surface-subtle text-ink-secondary hover:border-brand"
+                                  )}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
 
@@ -732,7 +841,7 @@ export function PosTerminal() {
                             onClick={() =>
                               updateLineQty(
                                 line.product.id,
-                                line.quantity - (line.product.is_loose ? 0.5 : 1)
+                                line.quantity - (line.product.is_loose ? 0.25 : 1)
                               )
                             }
                             className="flex size-7 items-center justify-center text-ink-secondary hover:bg-canvas"
@@ -742,8 +851,8 @@ export function PosTerminal() {
                           </button>
                           <input
                             type="number"
-                            step={line.product.is_loose ? "0.25" : "1"}
-                            min="0.1"
+                            step="0.001"
+                            min="0.001"
                             value={line.quantity}
                             onChange={(e) =>
                               updateLineQty(
@@ -752,14 +861,14 @@ export function PosTerminal() {
                               )
                             }
                             aria-label="Quantity"
-                            className="w-12 border-x border-line text-center font-mono text-xs font-bold tabular-nums focus:outline-none"
+                            className="w-14 border-x border-line text-center font-mono text-xs font-bold tabular-nums focus:outline-none"
                           />
                           <button
                             type="button"
                             onClick={() =>
                               updateLineQty(
                                 line.product.id,
-                                line.quantity + (line.product.is_loose ? 0.5 : 1)
+                                line.quantity + (line.product.is_loose ? 0.25 : 1)
                               )
                             }
                             className="flex size-7 items-center justify-center text-ink-secondary hover:bg-canvas"
