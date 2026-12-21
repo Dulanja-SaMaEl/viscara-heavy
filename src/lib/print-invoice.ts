@@ -36,7 +36,7 @@ function buildThermalHtml(sale: Sale, settings: ShopSettings): string {
         minimumFractionDigits: 2,
       });
       const discStr =
-        item.discount_amount > 0
+        item.discount_amount >= 1
           ? ` (Disc -${item.discount_amount.toFixed(0)})`
           : "";
       const totalStr = item.line_total.toLocaleString("en-LK", {

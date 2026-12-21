@@ -11,6 +11,7 @@ import {
   Minus,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   ShoppingBag,
   Trash2,
@@ -34,9 +35,13 @@ interface CartLine {
   product: Product;
   quantity: number;
   unitPrice: number;
+  baseUnitPrice: number;
   discount: number;
   mlMode: boolean;
   mlInput: string;
+  cashInput: string;
+  totalInput: string;
+  isCustomTotal: boolean;
 }
 
 const ML_PRESETS = [
@@ -50,6 +55,41 @@ const ML_PRESETS = [
   { label: "1.5L", ml: 1500 },
   { label: "2L", ml: 2000 },
 ];
+
+const CASH_PRESETS = [200, 300, 400, 500, 750, 1000];
+
+function formatEditableAmount(n: number): string {
+  const rounded = Number(Math.max(0, n).toFixed(2));
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+}
+
+/**
+ * Computes exact { unitPrice, discount } so round(quantity * unitPrice - discount, 2)
+ * equals targetTotal to the exact cent in both Supabase RPC and Local Store.
+ */
+function resolveLinePricing(
+  quantity: number,
+  targetTotal: number
+): { unitPrice: number; discount: number } {
+  const safeQty = Math.max(0.001, Number(quantity.toFixed(3)));
+  const safeTotal = Math.max(0, Number(targetTotal.toFixed(2)));
+  if (safeTotal === 0) return { unitPrice: 0, discount: 0 };
+
+  const targetCents = Math.round(safeTotal * 100);
+  const rawUnit = safeTotal / safeQty;
+  const unitRound = Math.round(rawUnit * 100) / 100;
+  if (Math.round(safeQty * unitRound * 100) === targetCents) {
+    return { unitPrice: unitRound, discount: 0 };
+  }
+
+  const unitCeil = Math.ceil(rawUnit * 100) / 100;
+  const gross = Number((safeQty * unitCeil).toFixed(2));
+  const diff = Number((gross - safeTotal).toFixed(2));
+  if (diff >= 0) {
+    return { unitPrice: unitCeil, discount: diff };
+  }
+  return { unitPrice: unitRound, discount: 0 };
+}
 
 export function PosTerminal() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -174,12 +214,19 @@ export function PosTerminal() {
       const idx = prev.findIndex((line) => line.product.id === product.id);
       if (idx !== -1) {
         const next = [...prev];
+        const current = next[idx];
         const step = product.is_loose ? 0.5 : 1;
-        const nextQty = Number((next[idx].quantity + step).toFixed(3));
+        const nextQty = Number((current.quantity + step).toFixed(3));
+        const rate = current.baseUnitPrice;
+        const nextTotal = Math.max(0, nextQty * rate - current.discount);
         next[idx] = {
-          ...next[idx],
+          ...current,
           quantity: nextQty,
+          unitPrice: rate,
           mlInput: String(Math.round(nextQty * baseMl)),
+          cashInput: "",
+          totalInput: formatEditableAmount(nextTotal),
+          isCustomTotal: false,
         };
         return next;
       }
@@ -189,9 +236,13 @@ export function PosTerminal() {
           product,
           quantity: 1,
           unitPrice: product.selling_price,
+          baseUnitPrice: product.selling_price,
           discount: 0,
           mlMode: product.is_loose,
           mlInput: String(baseMl),
+          cashInput: "",
+          totalInput: formatEditableAmount(product.selling_price),
+          isCustomTotal: false,
         },
       ];
     });
@@ -207,10 +258,18 @@ export function PosTerminal() {
         if (l.product.id !== productId) return l;
         const nextQty = Number(qty.toFixed(3));
         const baseMl = parsePackVolumeMl(l.product.pack_size);
+        const rate = l.baseUnitPrice;
+        const nextDisc = l.isCustomTotal ? 0 : l.discount;
+        const nextTotal = Math.max(0, nextQty * rate - nextDisc);
         return {
           ...l,
           quantity: nextQty,
+          unitPrice: rate,
+          discount: nextDisc,
           mlInput: String(Math.round(nextQty * baseMl)),
+          cashInput: "",
+          totalInput: formatEditableAmount(nextTotal),
+          isCustomTotal: false,
         };
       })
     );
@@ -226,10 +285,94 @@ export function PosTerminal() {
           return { ...l, mlInput: rawMl };
         }
         const nextQty = Math.max(0.001, Number((mlNum / baseMl).toFixed(3)));
+        const rate = l.baseUnitPrice;
+        const nextDisc = l.isCustomTotal ? 0 : l.discount;
+        const nextTotal = Math.max(0, nextQty * rate - nextDisc);
         return {
           ...l,
           mlInput: rawMl,
           quantity: nextQty,
+          unitPrice: rate,
+          discount: nextDisc,
+          cashInput: "",
+          totalInput: formatEditableAmount(nextTotal),
+          isCustomTotal: false,
+        };
+      })
+    );
+  };
+
+  // Pour by Cash Amount (e.g. "Give Rs. 300 worth") -> auto-calculates exact ml AND locks exact cash price
+  const updateLineByCash = (productId: string, rawCash: string) => {
+    setCart((prev) =>
+      prev.map((l) => {
+        if (l.product.id !== productId) return l;
+        const cashNum = parseFloat(rawCash);
+        if (!Number.isFinite(cashNum) || cashNum <= 0) {
+          return { ...l, cashInput: rawCash };
+        }
+        const rate =
+          l.baseUnitPrice > 0 ? l.baseUnitPrice : l.product.selling_price;
+        const baseMl = parsePackVolumeMl(l.product.pack_size);
+        if (rate <= 0) {
+          return { ...l, cashInput: rawCash };
+        }
+        const calcMl = Math.max(1, Math.round((cashNum / rate) * baseMl));
+        const nextQty = Math.max(0.001, Number((calcMl / baseMl).toFixed(3)));
+        const resolved = resolveLinePricing(nextQty, cashNum);
+        return {
+          ...l,
+          quantity: nextQty,
+          mlInput: String(calcMl),
+          cashInput: rawCash,
+          unitPrice: resolved.unitPrice,
+          discount: resolved.discount,
+          totalInput: formatEditableAmount(cashNum),
+          isCustomTotal: true,
+        };
+      })
+    );
+  };
+
+  // Directly edit the line Cash Amount (Rs.) while keeping the current ml / Qty untouched
+  const updateLineTotal = (productId: string, rawTotal: string) => {
+    setCart((prev) =>
+      prev.map((l) => {
+        if (l.product.id !== productId) return l;
+        if (rawTotal.trim() === "") {
+          return { ...l, totalInput: "" };
+        }
+        const target = parseFloat(rawTotal);
+        if (!Number.isFinite(target) || target < 0) {
+          return { ...l, totalInput: rawTotal };
+        }
+        const resolved = resolveLinePricing(l.quantity, target);
+        return {
+          ...l,
+          totalInput: rawTotal,
+          unitPrice: resolved.unitPrice,
+          discount: resolved.discount,
+          cashInput: "",
+          isCustomTotal: true,
+        };
+      })
+    );
+  };
+
+  const resetLinePricing = (productId: string) => {
+    setCart((prev) =>
+      prev.map((l) => {
+        if (l.product.id !== productId) return l;
+        const stdRate = l.product.selling_price;
+        const nextTotal = Math.max(0, l.quantity * stdRate);
+        return {
+          ...l,
+          unitPrice: stdRate,
+          baseUnitPrice: stdRate,
+          discount: 0,
+          cashInput: "",
+          totalInput: formatEditableAmount(nextTotal),
+          isCustomTotal: false,
         };
       })
     );
@@ -250,22 +393,38 @@ export function PosTerminal() {
   };
 
   const updateLinePrice = (productId: string, unitPrice: number) => {
+    const safeRate = Math.max(0, unitPrice);
     setCart((prev) =>
-      prev.map((l) =>
-        l.product.id === productId
-          ? { ...l, unitPrice: Math.max(0, unitPrice) }
-          : l
-      )
+      prev.map((l) => {
+        if (l.product.id !== productId) return l;
+        const nextDisc = l.isCustomTotal ? 0 : l.discount;
+        const nextTotal = Math.max(0, l.quantity * safeRate - nextDisc);
+        return {
+          ...l,
+          unitPrice: safeRate,
+          baseUnitPrice: safeRate,
+          discount: nextDisc,
+          cashInput: "",
+          totalInput: formatEditableAmount(nextTotal),
+          isCustomTotal: false,
+        };
+      })
     );
   };
 
   const updateLineDiscount = (productId: string, discount: number) => {
+    const safeDisc = Math.max(0, discount);
     setCart((prev) =>
-      prev.map((l) =>
-        l.product.id === productId
-          ? { ...l, discount: Math.max(0, discount) }
-          : l
-      )
+      prev.map((l) => {
+        if (l.product.id !== productId) return l;
+        const nextTotal = Math.max(0, l.quantity * l.unitPrice - safeDisc);
+        return {
+          ...l,
+          discount: safeDisc,
+          totalInput: formatEditableAmount(nextTotal),
+          isCustomTotal: false,
+        };
+      })
     );
   };
 
@@ -293,7 +452,10 @@ export function PosTerminal() {
     let subtotal = 0;
     let totalCost = 0;
     for (const line of cart) {
-      const lt = Math.max(0, line.quantity * line.unitPrice - line.discount);
+      const lt = Math.max(
+        0,
+        Number((line.quantity * line.unitPrice - line.discount).toFixed(2))
+      );
       subtotal += lt;
       totalCost += line.quantity * line.product.purchase_price;
     }
@@ -712,7 +874,9 @@ export function PosTerminal() {
                 {cart.map((line) => {
                   const lineTotal = Math.max(
                     0,
-                    line.quantity * line.unitPrice - line.discount
+                    Number(
+                      (line.quantity * line.unitPrice - line.discount).toFixed(2)
+                    )
                   );
                   const belowFloor =
                     line.product.min_selling_price !== null &&
@@ -756,9 +920,9 @@ export function PosTerminal() {
                                 ? "bg-brand text-white"
                                 : "border border-line bg-white text-ink-secondary hover:border-brand hover:text-brand"
                             )}
-                            title="Adjust by exact ml amount"
+                            title="Adjust by exact ml or by cash amount (Rs.)"
                           >
-                            ml
+                            ml / Rs.
                           </button>
                           <button
                             type="button"
@@ -771,64 +935,122 @@ export function PosTerminal() {
                         </div>
                       </div>
 
-                      {/* Universal ml adjustment panel (auto-open for loose oils, 1-click ml toggle for ANY product) */}
+                      {/* Universal ml & Cash-Amount helper panel (auto-open for loose oils, 1-click toggle for ANY product) */}
                       {line.mlMode && (
-                        <div className="mt-2 rounded-md border border-line bg-white p-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5">
-                              <label className="font-mono text-[10px] font-bold text-ink-secondary">
-                                Custom ml:
-                              </label>
-                              <input
-                                type="number"
-                                min="1"
-                                step="10"
-                                value={line.mlInput}
-                                onChange={(e) =>
-                                  updateLineMl(line.product.id, e.target.value)
-                                }
-                                placeholder="e.g. 350"
-                                aria-label="Custom ml amount"
-                                className="h-7 w-20 rounded border border-brand/50 bg-surface-subtle px-2 text-right font-mono text-xs font-bold text-ink tabular-nums focus:border-brand focus:bg-white"
-                              />
-                              <span className="font-mono text-[10px] font-semibold text-ink-muted">
-                                ml
+                        <div className="mt-2 flex flex-col gap-2 rounded-md border border-line bg-white p-2">
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <label className="font-mono text-[10px] font-bold text-ink-secondary">
+                                  Custom ml:
+                                </label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  step="10"
+                                  value={line.mlInput}
+                                  onChange={(e) =>
+                                    updateLineMl(line.product.id, e.target.value)
+                                  }
+                                  placeholder="e.g. 350"
+                                  aria-label="Custom ml amount"
+                                  className="h-7 w-20 rounded border border-brand/50 bg-surface-subtle px-2 text-right font-mono text-xs font-bold text-ink tabular-nums focus:border-brand focus:bg-white"
+                                />
+                                <span className="font-mono text-[10px] font-semibold text-ink-muted">
+                                  ml
+                                </span>
+                              </div>
+                              <span className="font-mono text-[10px] text-ink-muted tabular-nums">
+                                = {formatQty(line.quantity, true)}{" "}
+                                {line.product.is_loose ? "L" : `× ${line.product.pack_size}`}
                               </span>
                             </div>
-                            <span className="font-mono text-[10px] text-ink-muted tabular-nums">
-                              = {formatQty(line.quantity, true)}{" "}
-                              {line.product.is_loose ? "L" : `× ${line.product.pack_size}`}
-                            </span>
+
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {ML_PRESETS.map((preset) => {
+                                const activeMl =
+                                  Math.round(
+                                    line.quantity *
+                                      parsePackVolumeMl(line.product.pack_size)
+                                  ) === preset.ml;
+                                return (
+                                  <button
+                                    key={preset.ml}
+                                    type="button"
+                                    onClick={() =>
+                                      updateLineMl(
+                                        line.product.id,
+                                        String(preset.ml)
+                                      )
+                                    }
+                                    className={cn(
+                                      "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                                      activeMl
+                                        ? "bg-brand text-white"
+                                        : "border border-line bg-surface-subtle text-ink-secondary hover:border-brand"
+                                    )}
+                                  >
+                                    {preset.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
 
-                          <div className="mt-1.5 flex flex-wrap gap-1">
-                            {ML_PRESETS.map((preset) => {
-                              const activeMl =
-                                Math.round(
-                                  line.quantity *
-                                    parsePackVolumeMl(line.product.pack_size)
-                                ) === preset.ml;
-                              return (
-                                <button
-                                  key={preset.ml}
-                                  type="button"
-                                  onClick={() =>
-                                    updateLineMl(
+                          {/* Pour by Cash (e.g. "Give Rs. 300 worth") -> auto-calculates ml */}
+                          <div className="border-t border-dashed border-line pt-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <label className="font-mono text-[10px] font-bold text-ink-secondary">
+                                  For Rs. (auto ml):
+                                </label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  step="10"
+                                  value={line.cashInput}
+                                  onChange={(e) =>
+                                    updateLineByCash(
                                       line.product.id,
-                                      String(preset.ml)
+                                      e.target.value
                                     )
                                   }
-                                  className={cn(
-                                    "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold",
-                                    activeMl
-                                      ? "bg-brand text-white"
-                                      : "border border-line bg-surface-subtle text-ink-secondary hover:border-brand"
-                                  )}
-                                >
-                                  {preset.label}
-                                </button>
-                              );
-                            })}
+                                  placeholder="e.g. 300"
+                                  aria-label="Pour by cash amount in rupees"
+                                  className="h-7 w-20 rounded border border-profit/50 bg-surface-subtle px-2 text-right font-mono text-xs font-bold text-ink tabular-nums focus:border-profit focus:bg-white"
+                                />
+                              </div>
+                              <span className="text-[10px] text-ink-muted">
+                                Auto-sets ml
+                              </span>
+                            </div>
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {CASH_PRESETS.map((amt) => {
+                                const activeCash =
+                                  line.cashInput !== "" &&
+                                  Math.round(lineTotal) === amt;
+                                return (
+                                  <button
+                                    key={amt}
+                                    type="button"
+                                    onClick={() =>
+                                      updateLineByCash(
+                                        line.product.id,
+                                        String(amt)
+                                      )
+                                    }
+                                    className={cn(
+                                      "rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold",
+                                      activeCash
+                                        ? "bg-[#141416] text-white"
+                                        : "border border-line bg-surface-subtle text-ink-secondary hover:border-[#141416] hover:text-ink"
+                                    )}
+                                  >
+                                    Rs.{amt}
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
                         </div>
                       )}
@@ -891,13 +1113,52 @@ export function PosTerminal() {
                               )
                             }
                             aria-label="Unit selling price"
-                            className="h-7 w-20 rounded border border-line bg-white px-1.5 text-right font-mono text-xs tabular-nums"
+                            title="Unit rate (per 1L or per pack)"
+                            className="h-7 w-[68px] rounded border border-line bg-white px-1.5 text-right font-mono text-[11px] tabular-nums"
                           />
                         </div>
 
-                        {/* Line Total */}
-                        <div className="text-right font-mono text-xs font-extrabold text-ink tabular-nums">
-                          {formatLKR(lineTotal)}
+                        {/* Editable Line Cash Amount (Rs.) — keeps current ml/Qty, lets cashier set any price */}
+                        <div className="flex items-center gap-1">
+                          <span className="font-mono text-[10px] font-bold text-ink-secondary">
+                            Rs.
+                          </span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={line.totalInput}
+                            onChange={(e) =>
+                              updateLineTotal(line.product.id, e.target.value)
+                            }
+                            onBlur={() => {
+                              if (line.totalInput.trim() === "") {
+                                updateLineTotal(
+                                  line.product.id,
+                                  formatEditableAmount(lineTotal)
+                                );
+                              }
+                            }}
+                            aria-label="Line cash amount in rupees"
+                            title="Editable line cash amount (Rs.) — change to any custom price while keeping ml/Qty"
+                            className={cn(
+                              "h-7 w-[78px] rounded border px-1.5 text-right font-mono text-xs font-extrabold tabular-nums focus:bg-white",
+                              line.isCustomTotal
+                                ? "border-brand bg-brand-soft/40 text-brand"
+                                : "border-line-strong bg-white text-ink hover:border-brand"
+                            )}
+                          />
+                          {line.isCustomTotal && (
+                            <button
+                              type="button"
+                              onClick={() => resetLinePricing(line.product.id)}
+                              title="Reset to standard price"
+                              aria-label="Reset to standard price"
+                              className="rounded p-0.5 text-ink-muted hover:bg-canvas hover:text-ink"
+                            >
+                              <RotateCcw className="size-3" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -1031,7 +1292,7 @@ export function PosTerminal() {
                 >
                   Exact
                 </button>
-                {[1000, 2000, 5000, 10000, 20000].map((note) => (
+                {[500, 1000, 2000, 5000, 10000, 20000].map((note) => (
                   <button
                     key={note}
                     type="button"

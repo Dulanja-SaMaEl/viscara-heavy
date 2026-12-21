@@ -101,7 +101,7 @@ export function ThermalReceiptView({
                 {item.unit_price.toLocaleString("en-LK", {
                   minimumFractionDigits: 2,
                 })}
-                {item.discount_amount > 0
+                {item.discount_amount >= 1
                   ? ` (-${item.discount_amount.toFixed(0)})`
                   : ""}
               </span>
