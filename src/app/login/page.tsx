@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Lock, LogIn, ShieldCheck, ShoppingCart, User } from "lucide-react";
 import { toast } from "sonner";
 import { ViscaraLogo } from "@/components/AppShell";
+import { InstallAppButton } from "@/components/PwaInstallProvider";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -140,6 +141,8 @@ export default function LoginPage() {
               </p>
             </div>
           </div>
+
+          <InstallAppButton variant="login" />
         </div>
       </div>
     </div>

@@ -1,0 +1,50 @@
+{
+  "id": "/",
+  "name": "Viscara Heavy POS",
+  "short_name": "Viscara POS",
+  "description": "Point of Sale, Lubricant Inventory, Printable 80mm/A4 Invoices, Expenses & Business Reports for Viscara Heavy.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#141416",
+  "theme_color": "#141416",
+  "orientation": "any",
+  "categories": ["business", "finance", "productivity"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "POS Counter",
+      "short_name": "POS",
+      "description": "Open the POS billing counter",
+      "url": "/",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Sales & Invoices",
+      "short_name": "Sales",
+      "description": "View today's sales and invoices",
+      "url": "/sales",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}

@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { InstallAppButton } from "@/components/PwaInstallProvider";
 import { cn } from "@/lib/format";
 
 interface NavItem {
@@ -213,6 +214,8 @@ export function AppShell({
           </div>
         )}
 
+        <InstallAppButton variant="sidebar" />
+
         <div className="flex items-center justify-between rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-[11px]">
           <div className="flex items-center gap-2">
             <span
@@ -257,6 +260,7 @@ export function AppShell({
         <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-surface px-4 lg:hidden">
           <ViscaraLogo />
           <div className="flex items-center gap-2">
+            <InstallAppButton variant="compact" />
             {user && (
               <button
                 type="button"
