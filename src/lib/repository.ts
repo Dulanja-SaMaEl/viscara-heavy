@@ -102,10 +102,27 @@ function normalizeProduct(row: Record<string, unknown>): Product {
       row.pricing_status === "pending_pricing" ? "pending_pricing" : "active",
     remarks: row.remarks ? String(row.remarks) : null,
     source_sheet: row.source_sheet ? String(row.source_sheet) : null,
+    stock_parent_id: row.stock_parent_id ? String(row.stock_parent_id) : null,
+    stock_deduct_multiplier: Number(row.stock_deduct_multiplier ?? 1),
     is_active: row.is_active !== false,
     created_at: String(row.created_at || new Date().toISOString()),
     updated_at: String(row.updated_at || new Date().toISOString()),
   };
+}
+
+function enrichParentStock(products: Product[]): Product[] {
+  const byId = new Map(products.map((p) => [p.id, p]));
+  return products.map((p) => {
+    if (!p.stock_parent_id) return p;
+    const parent = byId.get(p.stock_parent_id);
+    if (!parent) return p;
+    return {
+      ...p,
+      parent_sku: parent.sku,
+      parent_name: parent.name,
+      parent_stock: parent.current_stock,
+    };
+  });
 }
 
 export async function listProducts(includeInactive = false): Promise<Product[]> {
@@ -115,12 +132,14 @@ export async function listProducts(includeInactive = false): Promise<Product[]> 
     if (!includeInactive) q = q.eq("is_active", true);
     const { data, error } = await q;
     if (error) throw new Error(error.message);
-    return (data || []).map((r) => normalizeProduct(r));
+    return enrichParentStock((data || []).map((r) => normalizeProduct(r)));
   }
   const db = readLocalDb();
-  return db.products
-    .filter((p) => (includeInactive ? true : p.is_active))
-    .sort((a, b) => a.sku.localeCompare(b.sku));
+  return enrichParentStock(
+    db.products
+      .filter((p) => (includeInactive ? true : p.is_active))
+      .sort((a, b) => a.sku.localeCompare(b.sku))
+  );
 }
 
 export async function createProduct(
@@ -180,7 +199,15 @@ export async function updateProduct(
   id: string,
   patch: Partial<Product>
 ): Promise<Product> {
-  const nextPatch = { ...patch };
+  const {
+    id: _i,
+    created_at: _c,
+    updated_at: _u,
+    parent_sku: _ps,
+    parent_name: _pn,
+    parent_stock: _pst,
+    ...nextPatch
+  } = patch;
   if (nextPatch.selling_price !== undefined) {
     nextPatch.pricing_status =
       Number(nextPatch.selling_price) > 0 ? "active" : "pending_pricing";
@@ -188,26 +215,58 @@ export async function updateProduct(
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseServerClient();
-    const { id: _i, created_at: _c, updated_at: _u, ...clean } = nextPatch;
     const { data, error } = await sb
       .from("products")
-      .update(clean)
+      .update(nextPatch)
       .eq("id", id)
       .select("*")
       .single();
     if (error) throw new Error(error.message);
+
+    // Auto-sync proportional unit cost to linked Bage/Kala children when parent buy price changes
+    if (nextPatch.purchase_price !== undefined && Number(nextPatch.purchase_price) > 0) {
+      const { data: children } = await sb
+        .from("products")
+        .select("id, stock_deduct_multiplier")
+        .eq("stock_parent_id", id);
+      if (children && children.length > 0) {
+        await Promise.all(
+          children.map((ch) =>
+            sb
+              .from("products")
+              .update({
+                purchase_price: Number(
+                  (Number(nextPatch.purchase_price) * Number(ch.stock_deduct_multiplier || 1)).toFixed(2)
+                ),
+              })
+              .eq("id", ch.id)
+          )
+        );
+      }
+    }
     return normalizeProduct(data);
   }
 
   const db = readLocalDb();
   const idx = db.products.findIndex((p) => p.id === id);
   if (idx === -1) throw new Error("Product not found");
+  const now = new Date().toISOString();
   db.products[idx] = {
     ...db.products[idx],
     ...nextPatch,
     id,
-    updated_at: new Date().toISOString(),
+    updated_at: now,
   };
+  if (nextPatch.purchase_price !== undefined && Number(nextPatch.purchase_price) > 0) {
+    for (const child of db.products) {
+      if (child.stock_parent_id === id) {
+        child.purchase_price = Number(
+          (Number(nextPatch.purchase_price) * (child.stock_deduct_multiplier || 1)).toFixed(2)
+        );
+        child.updated_at = now;
+      }
+    }
+  }
   writeLocalDb(db);
   return db.products[idx];
 }
@@ -402,19 +461,35 @@ export async function createSale(input: CreateSaleInput): Promise<Sale> {
     if (!prod) throw new Error(`Product not found: ${line.product_id}`);
     const qty = Number(line.quantity);
     if (qty <= 0) throw new Error("Invalid quantity");
+
+    // If linked to a parent loose barrel (e.g. Bage 375ml -> 0.375L, Kala 180ml -> 0.180L), deduct from parent
+    const parentProd = prod.stock_parent_id
+      ? db.products.find((p) => p.id === prod.stock_parent_id) || null
+      : null;
+    const stockTarget = parentProd || prod;
+    const multiplier = parentProd ? Number(prod.stock_deduct_multiplier || 1) : 1;
+    const deductQty = Number((qty * multiplier).toFixed(3));
+
+    const effectiveUnitCost =
+      prod.purchase_price > 0
+        ? prod.purchase_price
+        : parentProd && parentProd.purchase_price > 0
+          ? Number((parentProd.purchase_price * multiplier).toFixed(2))
+          : 0;
+
     const unitPrice = Number(line.unit_price);
     const lineDisc = Number(line.discount_amount || 0);
     const lineTotal = Math.max(0, Number((qty * unitPrice - lineDisc).toFixed(2)));
-    const lineCost = Number((qty * prod.purchase_price).toFixed(2));
+    const lineCost = Number((qty * effectiveUnitCost).toFixed(2));
     const lineProfit = Number((lineTotal - lineCost).toFixed(2));
 
     subtotal += lineTotal;
     totalCost += lineCost;
 
-    const before = prod.current_stock;
-    const after = Number((before - qty).toFixed(3));
-    prod.current_stock = after;
-    prod.updated_at = iso;
+    const before = stockTarget.current_stock;
+    const after = Number((before - deductQty).toFixed(3));
+    stockTarget.current_stock = after;
+    stockTarget.updated_at = iso;
 
     saleItems.push({
       id: crypto.randomUUID(),
@@ -428,7 +503,7 @@ export async function createSale(input: CreateSaleInput): Promise<Sale> {
       viscosity_grade: prod.viscosity_grade,
       is_loose: prod.is_loose,
       quantity: qty,
-      unit_cost: prod.purchase_price,
+      unit_cost: effectiveUnitCost,
       unit_price: unitPrice,
       discount_amount: lineDisc,
       line_total: lineTotal,
@@ -437,17 +512,19 @@ export async function createSale(input: CreateSaleInput): Promise<Sale> {
 
     db.stock_movements.unshift({
       id: crypto.randomUUID(),
-      product_id: prod.id,
-      sku: prod.sku,
-      product_name: prod.name,
+      product_id: stockTarget.id,
+      sku: stockTarget.sku,
+      product_name: stockTarget.name,
       movement_type: "sale",
-      quantity_delta: -qty,
+      quantity_delta: -deductQty,
       stock_before: before,
       stock_after: after,
-      unit_cost: prod.purchase_price,
+      unit_cost: stockTarget.purchase_price,
       reference_type: "sale",
       reference_id: invoiceNumber,
-      notes: `POS Sale ${invoiceNumber}`,
+      notes: parentProd
+        ? `POS Sale ${invoiceNumber} via ${prod.name} (${qty}x ${prod.pack_size})`
+        : `POS Sale ${invoiceNumber}`,
       created_at: iso,
     });
   }
@@ -529,20 +606,28 @@ export async function voidSale(id: string, reason = "Voided at counter"): Promis
     if (!item.product_id) continue;
     const prod = db.products.find((p) => p.id === item.product_id);
     if (!prod) continue;
-    const before = prod.current_stock;
-    const after = Number((before + item.quantity).toFixed(3));
-    prod.current_stock = after;
-    prod.updated_at = now;
+    const parentProd = prod.stock_parent_id
+      ? db.products.find((p) => p.id === prod.stock_parent_id) || null
+      : null;
+    const stockTarget = parentProd || prod;
+    const restoreQty = parentProd
+      ? Number((item.quantity * Number(prod.stock_deduct_multiplier || 1)).toFixed(3))
+      : item.quantity;
+
+    const before = stockTarget.current_stock;
+    const after = Number((before + restoreQty).toFixed(3));
+    stockTarget.current_stock = after;
+    stockTarget.updated_at = now;
     db.stock_movements.unshift({
       id: crypto.randomUUID(),
-      product_id: prod.id,
-      sku: prod.sku,
-      product_name: prod.name,
+      product_id: stockTarget.id,
+      sku: stockTarget.sku,
+      product_name: stockTarget.name,
       movement_type: "sale_void",
-      quantity_delta: item.quantity,
+      quantity_delta: restoreQty,
       stock_before: before,
       stock_after: after,
-      unit_cost: item.unit_cost,
+      unit_cost: stockTarget.purchase_price,
       reference_type: "sale_void",
       reference_id: sale.invoice_number,
       notes: reason,
@@ -639,7 +724,17 @@ export async function createPurchase(input: CreatePurchaseInput): Promise<Purcha
     const before = prod.current_stock;
     const after = Number((before + qty).toFixed(3));
     prod.current_stock = after;
-    if (cost > 0) prod.purchase_price = cost;
+    if (cost > 0) {
+      prod.purchase_price = cost;
+      for (const child of db.products) {
+        if (child.stock_parent_id === prod.id) {
+          child.purchase_price = Number(
+            (cost * (child.stock_deduct_multiplier || 1)).toFixed(2)
+          );
+          child.updated_at = iso;
+        }
+      }
+    }
     if (line.updated_selling_price && line.updated_selling_price > 0) {
       prod.selling_price = Number(line.updated_selling_price);
       prod.pricing_status = "active";
@@ -1364,6 +1459,10 @@ export async function getReportsSummary(
       pendingPricing++;
       pendingPricingItems.push(p);
     }
+
+    // Linked child SKUs (Bage 375ml / Kala 180ml) draw from their parent barrel;
+    // don't double-count their stock value or trigger false out-of-stock alerts.
+    if (p.stock_parent_id) continue;
 
     const stock = Math.max(0, p.current_stock);
     const costVal = stock * p.purchase_price;

@@ -37,6 +37,8 @@ const EMPTY_FORM = {
   current_stock: "0",
   reorder_level: "3",
   remarks: "",
+  stock_parent_id: "",
+  stock_deduct_multiplier: "1",
 };
 
 export default function InventoryPage() {
@@ -47,7 +49,7 @@ export default function InventoryPage() {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState<
-    "all" | "active" | "pending" | "low" | "out" | "loose"
+    "all" | "active" | "pending" | "low" | "out" | "loose" | "bage"
   >("all");
 
   // Modals
@@ -87,12 +89,24 @@ export default function InventoryPage() {
       pending: products.filter((p) => p.pricing_status === "pending_pricing")
         .length,
       low: active.filter(
-        (p) => p.current_stock > 0 && p.current_stock <= p.reorder_level
+        (p) =>
+          !p.stock_parent_id &&
+          p.current_stock > 0 &&
+          p.current_stock <= p.reorder_level
       ).length,
-      out: active.filter((p) => p.current_stock <= 0).length,
+      out: active.filter((p) => !p.stock_parent_id && p.current_stock <= 0)
+        .length,
       loose: products.filter((p) => p.is_loose).length,
+      bage: products.filter(
+        (p) => Boolean(p.stock_parent_id) || p.subcategory === "Bage / Kala"
+      ).length,
     };
   }, [products]);
+
+  const looseBarrels = useMemo(
+    () => products.filter((p) => p.is_loose && !p.stock_parent_id),
+    [products]
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -105,6 +119,7 @@ export default function InventoryPage() {
       if (
         statusFilter === "low" &&
         !(
+          !p.stock_parent_id &&
           p.pricing_status === "active" &&
           p.current_stock > 0 &&
           p.current_stock <= p.reorder_level
@@ -113,10 +128,20 @@ export default function InventoryPage() {
         return false;
       if (
         statusFilter === "out" &&
-        !(p.pricing_status === "active" && p.current_stock <= 0)
+        !(
+          !p.stock_parent_id &&
+          p.pricing_status === "active" &&
+          p.current_stock <= 0
+        )
       )
         return false;
       if (statusFilter === "loose" && !p.is_loose) return false;
+      if (
+        statusFilter === "bage" &&
+        !p.stock_parent_id &&
+        p.subcategory !== "Bage / Kala"
+      )
+        return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -156,6 +181,8 @@ export default function InventoryPage() {
       current_stock: String(p.current_stock),
       reorder_level: String(p.reorder_level),
       remarks: p.remarks || "",
+      stock_parent_id: p.stock_parent_id || "",
+      stock_deduct_multiplier: String(p.stock_deduct_multiplier ?? 1),
     });
     setShowCreate(true);
   };
@@ -182,6 +209,10 @@ export default function InventoryPage() {
         current_stock: Number(form.current_stock) || 0,
         reorder_level: Number(form.reorder_level) || 3,
         remarks: form.remarks.trim() || null,
+        stock_parent_id: form.stock_parent_id || null,
+        stock_deduct_multiplier: form.stock_parent_id
+          ? Number(form.stock_deduct_multiplier) || 1
+          : 1,
       };
 
       const res = editing
@@ -337,6 +368,7 @@ export default function InventoryPage() {
                 { id: "low", label: `Low Stock (${counts.low})` },
                 { id: "out", label: `Out of Stock (${counts.out})` },
                 { id: "loose", label: `Loose Oils (${counts.loose})` },
+                { id: "bage", label: `Bage / Kala (${counts.bage})` },
               ] as const
             ).map((tab) => (
               <button
@@ -460,35 +492,48 @@ export default function InventoryPage() {
                           {unitProfit > 0 ? formatLKR(unitProfit) : "—"}
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <span
-                            className={cn(
-                              "inline-flex rounded-md px-2 py-0.5 font-mono text-[11px] font-bold",
-                              p.current_stock <= 0
-                                ? "bg-danger-soft text-danger"
-                                : isLow
-                                  ? "bg-brand-soft text-brand"
-                                  : "bg-profit-soft text-profit"
-                            )}
-                          >
-                            {formatQty(p.current_stock, p.is_loose)}
-                            {p.is_loose ? " L" : ""}
-                          </span>
+                          {p.stock_parent_id ? (
+                            <div className="flex flex-col items-end">
+                              <span className="inline-flex rounded-md bg-profit-soft px-2 py-0.5 font-mono text-[11px] font-bold text-profit">
+                                {formatQty(Number(p.parent_stock ?? 0), true)} L
+                              </span>
+                              <span className="mt-0.5 font-mono text-[10px] text-ink-muted">
+                                via {p.parent_sku} (-{p.stock_deduct_multiplier}L)
+                              </span>
+                            </div>
+                          ) : (
+                            <span
+                              className={cn(
+                                "inline-flex rounded-md px-2 py-0.5 font-mono text-[11px] font-bold",
+                                p.current_stock <= 0
+                                  ? "bg-danger-soft text-danger"
+                                  : isLow
+                                    ? "bg-brand-soft text-brand"
+                                    : "bg-profit-soft text-profit"
+                              )}
+                            >
+                              {formatQty(p.current_stock, p.is_loose)}
+                              {p.is_loose ? " L" : ""}
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setAdjusting(p);
-                                setAdjustDelta("10");
-                                setAdjustType("adjustment_in");
-                              }}
-                              className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-white px-2 text-[11px] font-semibold text-ink hover:border-brand hover:text-brand"
-                              title="Adjust stock"
-                            >
-                              <ArrowUpDown className="size-3" />
-                              Stock
-                            </button>
+                            {!p.stock_parent_id && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAdjusting(p);
+                                  setAdjustDelta("10");
+                                  setAdjustType("adjustment_in");
+                                }}
+                                className="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-white px-2 text-[11px] font-semibold text-ink hover:border-brand hover:text-brand"
+                                title="Adjust stock"
+                              >
+                                <ArrowUpDown className="size-3" />
+                                Stock
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openEdit(p)}
@@ -695,6 +740,45 @@ export default function InventoryPage() {
                     className="mt-1 h-10 w-full rounded-lg border border-line bg-surface-subtle px-3 font-mono text-sm tabular-nums"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-ink-secondary">
+                  Link to Parent Loose Barrel (Optional — for Bage / Kala)
+                </label>
+                <select
+                  value={form.stock_parent_id}
+                  onChange={(e) =>
+                    setForm({ ...form, stock_parent_id: e.target.value })
+                  }
+                  className="mt-1 h-10 w-full rounded-lg border border-line bg-surface-subtle px-3 text-xs font-medium"
+                >
+                  <option value="">None (Standalone Stock)</option>
+                  {looseBarrels.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.sku} — {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-ink-secondary">
+                  Deduct Liters per Sale (0.375 = Bage, 0.180 = Kala)
+                </label>
+                <input
+                  type="number"
+                  step="0.005"
+                  min="0.01"
+                  disabled={!form.stock_parent_id}
+                  value={form.stock_deduct_multiplier}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      stock_deduct_multiplier: e.target.value,
+                    })
+                  }
+                  className="mt-1 h-10 w-full rounded-lg border border-line bg-surface-subtle px-3 font-mono text-sm tabular-nums disabled:opacity-50"
+                />
               </div>
 
               <div className="sm:col-span-2">

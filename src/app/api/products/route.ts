@@ -28,6 +28,8 @@ const createProductSchema = z.object({
   reorder_level: z.coerce.number().min(0).default(3),
   remarks: z.string().nullable().optional(),
   source_sheet: z.string().nullable().optional(),
+  stock_parent_id: z.string().nullable().optional(),
+  stock_deduct_multiplier: z.coerce.number().positive().default(1),
 });
 
 export async function GET(req: Request) {
@@ -82,6 +84,10 @@ export async function POST(req: Request) {
       pricing_status: parsed.selling_price > 0 ? "active" : "pending_pricing",
       remarks: parsed.remarks?.trim() || null,
       source_sheet: parsed.source_sheet ?? "Manual Entry",
+      stock_parent_id: parsed.stock_parent_id || null,
+      stock_deduct_multiplier: parsed.stock_parent_id
+        ? parsed.stock_deduct_multiplier
+        : 1,
       is_active: true,
     });
     await logActivity({

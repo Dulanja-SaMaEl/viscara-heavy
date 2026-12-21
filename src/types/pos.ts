@@ -60,6 +60,11 @@ export interface Product {
   pricing_status: PricingStatus;
   remarks: string | null;
   source_sheet: string | null;
+  stock_parent_id: string | null;
+  stock_deduct_multiplier: number;
+  parent_sku?: string | null;
+  parent_name?: string | null;
+  parent_stock?: number | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;

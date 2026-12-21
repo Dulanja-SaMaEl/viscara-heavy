@@ -50,6 +50,7 @@ export function PosTerminal() {
   const [category, setCategory] = useState<string>("ALL");
   const [brandFilter, setBrandFilter] = useState<string>("ALL");
   const [looseOnly, setLooseOnly] = useState(false);
+  const [bageKalaOnly, setBageKalaOnly] = useState(false);
 
   // Cart & Checkout
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -139,6 +140,9 @@ export function PosTerminal() {
       if (category !== "ALL" && p.category !== category) return false;
       if (brandFilter !== "ALL" && p.brand !== brandFilter) return false;
       if (looseOnly && !p.is_loose) return false;
+      if (bageKalaOnly && !p.stock_parent_id && p.subcategory !== "Bage / Kala") {
+        return false;
+      }
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -146,10 +150,11 @@ export function PosTerminal() {
         (p.legacy_code && p.legacy_code.toLowerCase().includes(q)) ||
         p.brand.toLowerCase().includes(q) ||
         (p.viscosity_grade && p.viscosity_grade.toLowerCase().includes(q)) ||
-        p.pack_size.toLowerCase().includes(q)
+        p.pack_size.toLowerCase().includes(q) ||
+        p.subcategory.toLowerCase().includes(q)
       );
     });
-  }, [activeProducts, category, brandFilter, looseOnly, search]);
+  }, [activeProducts, category, brandFilter, looseOnly, bageKalaOnly, search]);
 
   const addToCart = (product: Product) => {
     setCart((prev) => {
@@ -371,7 +376,10 @@ export function PosTerminal() {
 
               <button
                 type="button"
-                onClick={() => setLooseOnly((v) => !v)}
+                onClick={() => {
+                  setLooseOnly((v) => !v);
+                  setBageKalaOnly(false);
+                }}
                 className={cn(
                   "inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold",
                   looseOnly
@@ -381,6 +389,22 @@ export function PosTerminal() {
               >
                 <Droplets className="size-3.5" />
                 Loose Oils
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setBageKalaOnly((v) => !v);
+                  setLooseOnly(false);
+                }}
+                className={cn(
+                  "inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold",
+                  bageKalaOnly
+                    ? "border-[#141416] bg-[#141416] text-white"
+                    : "border-line bg-surface-subtle text-ink-secondary hover:text-ink"
+                )}
+              >
+                Bage / Kala
               </button>
             </div>
 
@@ -453,10 +477,14 @@ export function PosTerminal() {
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               {filteredProducts.map((prod) => {
                 const inCart = cart.find((c) => c.product.id === prod.id);
+                const isLinked = Boolean(prod.stock_parent_id);
+                const displayStock = isLinked
+                  ? Number(prod.parent_stock ?? 0)
+                  : prod.current_stock;
                 const isLow =
-                  prod.current_stock > 0 &&
-                  prod.current_stock <= prod.reorder_level;
-                const isOut = prod.current_stock <= 0;
+                  displayStock > 0 &&
+                  displayStock <= (isLinked ? 3 : prod.reorder_level);
+                const isOut = displayStock <= 0;
 
                 return (
                   <button
@@ -484,6 +512,11 @@ export function PosTerminal() {
                           {prod.is_loose && (
                             <span className="rounded bg-brand-soft px-1.5 py-0.5 font-mono text-[10px] font-bold text-brand">
                               LOOSE
+                            </span>
+                          )}
+                          {isLinked && (
+                            <span className="rounded bg-profit-soft px-1.5 py-0.5 font-mono text-[10px] font-bold text-profit">
+                              {prod.pack_size}
                             </span>
                           )}
                         </div>
@@ -523,8 +556,8 @@ export function PosTerminal() {
                                 : "bg-profit-soft text-profit"
                           )}
                         >
-                          {formatQty(prod.current_stock, prod.is_loose)}
-                          {prod.is_loose ? "L" : ""}
+                          {formatQty(displayStock, prod.is_loose || isLinked)}
+                          {prod.is_loose || isLinked ? "L" : ""}
                         </span>
                         {inCart && (
                           <span className="flex size-6 items-center justify-center rounded-full bg-brand font-mono text-[11px] font-bold text-white tabular-nums">
@@ -629,7 +662,13 @@ export function PosTerminal() {
                   const belowFloor =
                     line.product.min_selling_price !== null &&
                     line.unitPrice < line.product.min_selling_price;
-                  const exceedsStock = line.quantity > line.product.current_stock;
+                  const requiredStock = line.product.stock_parent_id
+                    ? line.quantity * (line.product.stock_deduct_multiplier || 1)
+                    : line.quantity;
+                  const availableStock = line.product.stock_parent_id
+                    ? Number(line.product.parent_stock ?? 0)
+                    : line.product.current_stock;
+                  const exceedsStock = requiredStock > availableStock;
 
                   return (
                     <div
@@ -782,7 +821,8 @@ export function PosTerminal() {
                           )}
                           {exceedsStock && (
                             <span className="inline-flex items-center gap-0.5 font-semibold text-brand">
-                              Low stock ({formatQty(line.product.current_stock, line.product.is_loose)})
+                              Low stock ({formatQty(availableStock, line.product.is_loose || Boolean(line.product.stock_parent_id))}
+                              {line.product.is_loose || line.product.stock_parent_id ? "L" : ""})
                             </span>
                           )}
                         </div>

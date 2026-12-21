@@ -67,49 +67,61 @@ function buildInitialDb(): LocalDatabase {
     updated_at: now,
   };
 
-  // Seed all 137 cleaned 2026 Excel products; give realistic initial opening stock
-  // to priced products in Local Preview Mode so POS & stock alerts are immediately testable.
-  const products: Product[] = (seedCatalog as Array<Record<string, unknown>>).map(
-    (item, idx) => {
-      const priced = item.pricing_status === "active";
-      // Deterministic opening stock for preview: mix of healthy stock, low stock (<=3), and loose barrels
-      let openingStock = 0;
-      if (priced) {
-        if (item.is_loose) openingStock = 40; // e.g. 40L drum open
-        else if (idx % 9 === 0) openingStock = 2; // low stock alert showcase
-        else if (idx % 13 === 0) openingStock = 0; // out of stock showcase
+  // Seed all cleaned 2026 Excel products + Bage/Kala SKUs; give realistic opening stock
+  // to priced items & loose barrels in Local Preview Mode.
+  const rawSeed = seedCatalog as Array<Record<string, unknown>>;
+  const products: Product[] = rawSeed.map((item, idx) => {
+    const priced = item.pricing_status === "active";
+    const isChildLinked = Boolean(item.parent_sku);
+    let openingStock = 0;
+    if (!isChildLinked) {
+      if (item.is_loose) openingStock = 40; // e.g. 40L drum open (including CALTEX 2T Loose barrel)
+      else if (priced) {
+        if (idx % 9 === 0) openingStock = 2;
+        else if (idx % 13 === 0) openingStock = 0;
         else openingStock = 8 + (idx % 10);
       }
-      return {
-        id: uuid(),
-        sku: String(item.sku),
-        legacy_code: item.legacy_code ? String(item.legacy_code) : null,
-        barcode: null,
-        name: String(item.name),
-        brand: String(item.brand),
-        category: String(item.category),
-        subcategory: String(item.subcategory || ""),
-        viscosity_grade: item.viscosity_grade ? String(item.viscosity_grade) : null,
-        pack_size: String(item.pack_size),
-        unit: String(item.unit || "bottle"),
-        is_loose: Boolean(item.is_loose),
-        purchase_price: Number(item.purchase_price || 0),
-        selling_price: Number(item.selling_price || 0),
-        min_selling_price:
-          item.min_selling_price !== null && item.min_selling_price !== undefined
-            ? Number(item.min_selling_price)
-            : null,
-        current_stock: openingStock,
-        reorder_level: Number(item.reorder_level || 3),
-        pricing_status: priced ? "active" : "pending_pricing",
-        remarks: item.remarks ? String(item.remarks) : null,
-        source_sheet: item.source_sheet ? String(item.source_sheet) : null,
-        is_active: true,
-        created_at: now,
-        updated_at: now,
-      };
     }
-  );
+    return {
+      id: uuid(),
+      sku: String(item.sku),
+      legacy_code: item.legacy_code ? String(item.legacy_code) : null,
+      barcode: null,
+      name: String(item.name),
+      brand: String(item.brand),
+      category: String(item.category),
+      subcategory: String(item.subcategory || ""),
+      viscosity_grade: item.viscosity_grade ? String(item.viscosity_grade) : null,
+      pack_size: String(item.pack_size),
+      unit: String(item.unit || "bottle"),
+      is_loose: Boolean(item.is_loose),
+      purchase_price: Number(item.purchase_price || 0),
+      selling_price: Number(item.selling_price || 0),
+      min_selling_price:
+        item.min_selling_price !== null && item.min_selling_price !== undefined
+          ? Number(item.min_selling_price)
+          : null,
+      current_stock: openingStock,
+      reorder_level: Number(item.reorder_level ?? 3),
+      pricing_status: priced ? "active" : "pending_pricing",
+      remarks: item.remarks ? String(item.remarks) : null,
+      source_sheet: item.source_sheet ? String(item.source_sheet) : null,
+      stock_parent_id: null,
+      stock_deduct_multiplier: Number(item.stock_deduct_multiplier ?? 1),
+      is_active: true,
+      created_at: now,
+      updated_at: now,
+    };
+  });
+
+  // Resolve parent_sku -> stock_parent_id for linked Bage/Kala SKUs
+  const skuToId = new Map(products.map((p) => [p.sku, p.id]));
+  rawSeed.forEach((item, idx) => {
+    if (item.parent_sku) {
+      const pid = skuToId.get(String(item.parent_sku)) || null;
+      products[idx].stock_parent_id = pid;
+    }
+  });
 
   const suppliers: Supplier[] = [
     {
