@@ -5,6 +5,7 @@ export const PRODUCT_CATEGORIES = [
   "Automotive Oil",
   "Car Care Fluids",
   "Grease",
+  "Oil Filters",
 ] as const;
 
 export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number] | string;

@@ -184,7 +184,8 @@ export function PosTerminal() {
         p.brand.toLowerCase().includes(q) ||
         (p.viscosity_grade && p.viscosity_grade.toLowerCase().includes(q)) ||
         p.pack_size.toLowerCase().includes(q) ||
-        p.subcategory.toLowerCase().includes(q)
+        p.subcategory.toLowerCase().includes(q) ||
+        (p.remarks && p.remarks.toLowerCase().includes(q))
       );
     });
   }, [activeProducts, category, brandFilter, looseOnly, bageKalaOnly, search]);
@@ -534,7 +535,7 @@ export function PosTerminal() {
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search oil name, grade (10W-30, 15W-40), brand, or SKU...  [/]"
+                  placeholder="Search oil, filter code (C1515), vehicle (Vitz, Canter), brand, or SKU...  [/]"
                   className="h-10 w-full rounded-lg border border-line bg-surface-subtle pr-8 pl-9 text-sm text-ink placeholder:text-ink-muted focus:border-brand focus:bg-white"
                 />
                 {search && (
@@ -720,6 +721,14 @@ export function PosTerminal() {
                         <span>·</span>
                         <span>{prod.pack_size}</span>
                       </div>
+                      {prod.category === "Oil Filters" && prod.remarks && (
+                        <div
+                          className="mt-1 line-clamp-1 text-[10.5px] text-ink-muted"
+                          title={prod.remarks}
+                        >
+                          {prod.remarks}
+                        </div>
+                      )}
                     </div>
 
                     <div className="mt-3 flex items-end justify-between border-t border-line/80 pt-2.5">
